@@ -352,6 +352,41 @@ TGDB_REVIEW_FIELDS = (
     "ReviewReason",
 )
 
+# Additional game-artwork providers. Each provider has an isolated candidate,
+# review, and approval store; neither provider writes into TheGamesDB records.
+ART_PROVIDER_FIELDS = (
+    "GameVaultItemID", "MediaType", "GameVaultTitle", "GameVaultCategory",
+    "SearchTitle", "ProviderGameID", "CandidateTitle", "ReleaseDate",
+    "ArtworkURL", "CandidateImage", "SelectionStatus", "ReviewReason",
+)
+LIBRETRO_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "Libretro"
+LIBRETRO_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "Libretro-Artwork-Candidates.csv"
+LIBRETRO_APPROVAL_FILE = TGDB_CONFIG_DIR / "Libretro-Artwork-Selection.csv"
+LIBRETRO_METADATA_DIR = HDD_GAMES / "_GameVault" / "Metadata" / "Libretro"
+X360DB_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "x360db"
+X360DB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "x360db-Artwork-Candidates.csv"
+X360DB_APPROVAL_FILE = TGDB_CONFIG_DIR / "x360db-Artwork-Selection.csv"
+X360DB_METADATA_DIR = HDD_GAMES / "_GameVault" / "Metadata" / "x360db"
+X360DB_INDEX_URL = "https://raw.githubusercontent.com/xenia-manager/x360db/main/games.json"
+ART_PROVIDER_CACHE_TTL = 30 * 24 * 60 * 60
+
+LIBRETRO_SYSTEM_REPOS = {
+    "PS2": "Sony_-_PlayStation_2",
+    "GC": "Nintendo_-_GameCube",
+    "Wii": "Nintendo_-_Wii",
+    "PSP": "Sony_-_PlayStation_Portable",
+    "NDS": "Nintendo_-_Nintendo_DS",
+    "PSX": "Sony_-_PlayStation",
+    "DC": "Sega_-_Dreamcast",
+    "N64": "Nintendo_-_Nintendo_64",
+    "SNES": "Nintendo_-_Super_Nintendo_Entertainment_System",
+    "NES": "Nintendo_-_Nintendo_Entertainment_System",
+    "GBA": "Nintendo_-_Game_Boy_Advance",
+    "MD": "Sega_-_Mega_Drive_-_Genesis",
+    "MAME": "MAME",
+    "NEO": "SNK_-_Neo_Geo",
+}
+
 # Portable TMDB movie and TV artwork integration.
 TMDB_CONFIG_DIR = HDD_GAMES / "_GameVault" / "Config"
 TMDB_KEY_FILE = TMDB_CONFIG_DIR / "tmdb.key"
@@ -1532,6 +1567,424 @@ def tgdb_scan_allowed_game_targets():
     return sorted(targets.values(), key=lambda item: (item["category"], item["title"].casefold()))
 
 
+
+def artwork_provider_config(provider):
+    configs = {
+        "Libretro": (LIBRETRO_CANDIDATE_DIR, LIBRETRO_REVIEW_MANIFEST_FILE, LIBRETRO_APPROVAL_FILE),
+        "x360db": (X360DB_CANDIDATE_DIR, X360DB_REVIEW_MANIFEST_FILE, X360DB_APPROVAL_FILE),
+    }
+    return configs.get(str(provider or "").strip())
+
+
+def artwork_provider_normalize_title(value):
+    value = unicodedata.normalize("NFKD", str(value or "").casefold())
+    value = "".join(char for char in value if not unicodedata.combining(char))
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def libretro_base_title(value):
+    value = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(value or ""))
+    return artwork_provider_normalize_title(value)
+
+
+def libretro_candidate_matches(item, entries):
+    """Prefer exact ROM-name matches; otherwise allow identical base titles."""
+    wanted = artwork_provider_normalize_title(item.get("title", ""))
+    if not wanted:
+        return []
+    usable = [
+        entry for entry in entries
+        if isinstance(entry, dict)
+        and str(entry.get("name", "")).lower().endswith(".png")
+        and str(entry.get("type", "file")).lower() == "file"
+    ]
+    exact = [
+        entry for entry in usable
+        if artwork_provider_normalize_title(Path(str(entry.get("name", "")).strip()).stem) == wanted
+    ]
+    if exact:
+        return exact
+    base = libretro_base_title(item.get("title", ""))
+    if not base:
+        return []
+    return [
+        entry for entry in usable
+        if libretro_base_title(Path(str(entry.get("name", "")).strip()).stem) == base
+    ]
+
+
+def x360db_candidate_matches(item, entries):
+    """Match Xbox 360 entries by full normalized title; never use fuzzy matching."""
+    wanted = artwork_provider_normalize_title(item.get("title", ""))
+    if not wanted:
+        return []
+    return [
+        entry for entry in entries
+        if isinstance(entry, dict)
+        and artwork_provider_normalize_title(entry.get("title", "")) == wanted
+        and str(entry.get("id", "")).strip()
+        and str(entry.get("boxart", "") or "").strip().lower().startswith(("http://", "https://"))
+    ]
+
+
+def provider_candidate_key(record):
+    return (
+        str(record.get("GameVaultItemID", "")).strip(),
+        str(record.get("ProviderGameID", "")).strip(),
+        str(record.get("ArtworkURL", "")).strip(),
+    )
+
+
+def provider_read_review_records(provider):
+    config = artwork_provider_config(provider)
+    if not config:
+        return False, []
+    manifest = config[1]
+    if not manifest.exists():
+        return True, []
+    try:
+        with manifest.open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            if tuple(reader.fieldnames or ()) != tuple(ART_PROVIDER_FIELDS):
+                return False, []
+            return True, [dict(row) for row in reader]
+    except Exception:
+        return False, []
+
+
+def provider_candidate_path(provider, record):
+    config = artwork_provider_config(provider)
+    if not config:
+        return None
+    root = config[0]
+    relative = str(record.get("CandidateImage", "") or "").strip()
+    if not relative or Path(relative).is_absolute():
+        return None
+    try:
+        resolved_root = root.resolve()
+        path = (resolved_root / relative).resolve()
+        path.relative_to(resolved_root)
+        return path if tgdb_valid_image(path) else None
+    except Exception:
+        return None
+
+
+def provider_merge_review_records(provider, incoming_records):
+    config = artwork_provider_config(provider)
+    if not config:
+        return False
+    ok, existing = provider_read_review_records(provider)
+    if not ok:
+        return False
+    merged = list(existing)
+    positions = {provider_candidate_key(row): index for index, row in enumerate(merged)}
+    for incoming in incoming_records:
+        row = {field: str(incoming.get(field, "") or "") for field in ART_PROVIDER_FIELDS}
+        if not row["GameVaultItemID"] or not row["ProviderGameID"] or not row["ArtworkURL"]:
+            continue
+        if provider_candidate_path(provider, row) is None:
+            continue
+        if not row["SelectionStatus"]:
+            row["SelectionStatus"] = "PENDING"
+        key = provider_candidate_key(row)
+        if key in positions:
+            old = merged[positions[key]]
+            for field in ART_PROVIDER_FIELDS:
+                if field not in ("SelectionStatus", "ReviewReason") and row.get(field):
+                    old[field] = row[field]
+        else:
+            positions[key] = len(merged)
+            merged.append(row)
+    return tgdb_write_csv_atomic(config[1], merged, ART_PROVIDER_FIELDS)
+
+
+def provider_set_review_decision(provider, candidate, decision, reason=""):
+    config = artwork_provider_config(provider)
+    if not config:
+        return "UNKNOWN_PROVIDER"
+    decision = str(decision or "").strip().upper()
+    if decision not in ("SELECTED", "REJECTED"):
+        return "INVALID_DECISION"
+    ok, rows = provider_read_review_records(provider)
+    if not ok:
+        return "REVIEW_READ_ERROR"
+    key = provider_candidate_key(candidate)
+    matches = [index for index, row in enumerate(rows) if provider_candidate_key(row) == key]
+    if len(matches) != 1:
+        return "CANDIDATE_MISSING_OR_AMBIGUOUS"
+    row = dict(rows[matches[0]])
+    if decision == "SELECTED" and provider_candidate_path(provider, row) is None:
+        return "CANDIDATE_IMAGE_INVALID"
+    row["SelectionStatus"] = decision
+    row["ReviewReason"] = "" if decision == "SELECTED" else str(reason or "").strip()
+    rows[matches[0]] = row
+
+    approval_file = config[2]
+    approval_fields = list(ART_PROVIDER_FIELDS)
+    approval_rows = []
+    if approval_file.exists():
+        try:
+            with approval_file.open("r", encoding="utf-8-sig", newline="") as stream:
+                reader = csv.DictReader(stream)
+                approval_rows = [dict(value) for value in reader]
+                if reader.fieldnames:
+                    approval_fields = list(reader.fieldnames)
+                    for field in ART_PROVIDER_FIELDS:
+                        if field not in approval_fields:
+                            approval_fields.append(field)
+        except Exception:
+            return "APPROVAL_READ_ERROR"
+
+    identity = str(row.get("GameVaultItemID", "")).strip()
+    if decision == "SELECTED":
+        for old in approval_rows:
+            if str(old.get("GameVaultItemID", "")).strip() == identity and str(old.get("SelectionStatus", "")).upper() == "SELECTED":
+                old["SelectionStatus"] = "SUPERSEDED"
+        for other in rows:
+            if (
+                str(other.get("GameVaultItemID", "")).strip() == identity
+                and provider_candidate_key(other) != key
+                and str(other.get("SelectionStatus", "")).upper() in ("", "PENDING", "SELECTED")
+            ):
+                other["SelectionStatus"] = "SUPERSEDED"
+        approval_rows.append({
+            **{field: row.get(field, "") for field in ART_PROVIDER_FIELDS},
+            "SelectionStatus": "SELECTED",
+            "ReviewReason": "",
+        })
+
+    old_review = config[1].read_bytes() if config[1].exists() else None
+    old_approval = approval_file.read_bytes() if approval_file.exists() else None
+    if not tgdb_write_csv_atomic(config[1], rows, ART_PROVIDER_FIELDS):
+        return "REVIEW_WRITE_ERROR"
+    if not tgdb_write_csv_atomic(approval_file, approval_rows, approval_fields):
+        try:
+            if old_review is None:
+                config[1].unlink(missing_ok=True)
+            else:
+                config[1].write_bytes(old_review)
+            if old_approval is None:
+                approval_file.unlink(missing_ok=True)
+            else:
+                approval_file.write_bytes(old_approval)
+        except Exception:
+            return "ROLLBACK_ERROR"
+        return "APPROVAL_WRITE_ERROR"
+    return "OK"
+
+
+def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
+    path = Path(path)
+    if path.is_file():
+        try:
+            if time.time() - path.stat().st_mtime < ttl:
+                with path.open("r", encoding="utf-8") as stream:
+                    return json.load(stream)
+        except Exception:
+            pass
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+    )
+    with urllib.request.urlopen(request, timeout=40) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="",
+            prefix="gamevault-art-provider-", suffix=".tmp",
+            dir=str(path.parent), delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False)
+        os.replace(str(temp_path), str(path))
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    return payload
+
+
+def libretro_boxart_index(repo):
+    cache_path = LIBRETRO_METADATA_DIR / f"{repo}-Named_Boxarts.json"
+    if cache_path.is_file():
+        try:
+            if time.time() - cache_path.stat().st_mtime < 7 * 24 * 60 * 60:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(cached, list):
+                    return cached
+        except Exception:
+            pass
+    entries = []
+    for page in range(1, 21):
+        url = (
+            f"https://api.github.com/repos/libretro-thumbnails/{repo}/contents/"
+            f"Named_Boxarts?ref=master&per_page=1000&page={page}"
+        )
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+        )
+        with urllib.request.urlopen(request, timeout=40) as response:
+            batch = json.loads(response.read().decode("utf-8"))
+        if not isinstance(batch, list):
+            raise RuntimeError("Libretro returned an invalid box-art index.")
+        entries.extend(batch)
+        if len(batch) < 1000:
+            break
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="",
+            prefix="gamevault-libretro-index-", suffix=".tmp",
+            dir=str(cache_path.parent), delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            json.dump(entries, stream, ensure_ascii=False)
+        os.replace(str(temp_path), str(cache_path))
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    return entries
+
+
+def artwork_provider_download(url, destination):
+    destination = Path(destination)
+    parsed = urllib.parse.urlparse(str(url or ""))
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    temp_path = None
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = response.read()
+        if len(data) <= 1500:
+            return False
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            prefix="gamevault-provider-art-", suffix=".tmp",
+            dir=str(destination.parent), delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            stream.write(data)
+        if not tgdb_valid_image(temp_path):
+            return False
+        os.replace(str(temp_path), str(destination))
+        temp_path = None
+        return tgdb_valid_image(destination)
+    except Exception:
+        return False
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def provider_build_records(provider, item, matches):
+    config = artwork_provider_config(provider)
+    if not config:
+        return []
+    records = []
+    for match in matches:
+        if provider == "Libretro":
+            name = str(match.get("name", "")).strip()
+            url = str(match.get("download_url", "")).strip()
+            game_id = str(match.get("sha", "")).strip() or name
+            release_date = ""
+            candidate_title = Path(name).stem
+        else:
+            name = str(match.get("id", "")).strip().upper()
+            url = str(match.get("boxart", "") or "").strip()
+            game_id = name
+            release_date = str(match.get("release_date", "") or "")
+            candidate_title = str(match.get("title", "")).strip()
+        if not game_id or not url or not candidate_title:
+            continue
+        suffix = Path(urllib.parse.urlparse(url).path).suffix.lower()
+        if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
+            suffix = ".jpg"
+        safe_title = re.sub(r"[^a-zA-Z0-9._-]+", "-", candidate_title).strip("-")[:60] or "game"
+        unique = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
+        filename = f"{safe_title}-{unique}{suffix}"
+        destination = config[0] / filename
+        if not tgdb_valid_image(destination) and not artwork_provider_download(url, destination):
+            continue
+        records.append({
+            "GameVaultItemID": str(item.get("id", "")),
+            "MediaType": "GAMES",
+            "GameVaultTitle": str(item.get("title", "")),
+            "GameVaultCategory": str(item.get("category", "")),
+            "SearchTitle": str(item.get("title", "")),
+            "ProviderGameID": game_id,
+            "CandidateTitle": candidate_title,
+            "ReleaseDate": release_date,
+            "ArtworkURL": url,
+            "CandidateImage": filename,
+            "SelectionStatus": "PENDING",
+            "ReviewReason": "",
+        })
+    return records
+
+
+def libretro_fetch_and_stage(item):
+    system = str(item.get("system", "")).strip()
+    repo = LIBRETRO_SYSTEM_REPOS.get(system)
+    if not repo:
+        return "UNSUPPORTED", 0, 0
+    try:
+        entries = libretro_boxart_index(repo)
+        if not isinstance(entries, list):
+            return "API_ERROR", 0, 0
+        matches = libretro_candidate_matches(item, entries)
+        if not matches:
+            return "EMPTY", 0, 0
+        records = provider_build_records("Libretro", item, matches)
+        if records and not provider_merge_review_records("Libretro", records):
+            return "MANIFEST_ERROR", len(matches), 0
+        return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
+    except Exception:
+        return "API_ERROR", 0, 0
+
+
+def x360db_fetch_and_stage(item):
+    try:
+        entries = artwork_provider_cached_json(
+            X360DB_METADATA_DIR / "games.json", X360DB_INDEX_URL
+        )
+        if not isinstance(entries, list):
+            return "API_ERROR", 0, 0
+        matches = x360db_candidate_matches(item, entries)
+        if not matches:
+            return "EMPTY", 0, 0
+        records = provider_build_records("x360db", item, matches)
+        if records and not provider_merge_review_records("x360db", records):
+            return "MANIFEST_ERROR", len(matches), 0
+        return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
+    except Exception:
+        return "API_ERROR", 0, 0
+
+
+def provider_approved_record(provider, item):
+    config = artwork_provider_config(provider)
+    if not config or not config[2].is_file():
+        return None
+    try:
+        with config[2].open("r", encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+    except Exception:
+        return None
+    matches = [
+        row for row in rows
+        if str(row.get("SelectionStatus", "")).strip().upper() == "SELECTED"
+        and str(row.get("GameVaultItemID", "")).strip() == str(item.get("id", "")).strip()
+        and str(row.get("ArtworkURL", "")).strip()
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def tmdb_scan_movies_and_tv_targets():
     """Scan only Entertainment/Movies and Entertainment/TV Shows."""
     targets = []
@@ -1709,8 +2162,12 @@ def archive_and_clear_artwork_review_queue():
     sources = (
         (TMDB_REVIEW_MANIFEST_FILE, archive_root / "TMDB-Artwork-Candidates.csv"),
         (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv"),
+        (LIBRETRO_REVIEW_MANIFEST_FILE, archive_root / "Libretro-Artwork-Candidates.csv"),
+        (X360DB_REVIEW_MANIFEST_FILE, archive_root / "x360db-Artwork-Candidates.csv"),
         (TMDB_CANDIDATE_DIR, archive_root / "Candidates" / "TMDB"),
         (TGDB_CANDIDATE_DIR, archive_root / "Candidates" / "TheGamesDB"),
+        (LIBRETRO_CANDIDATE_DIR, archive_root / "Candidates" / "Libretro"),
+        (X360DB_CANDIDATE_DIR, archive_root / "Candidates" / "x360db"),
     )
     copied = []
     try:
@@ -1746,7 +2203,9 @@ def archive_and_clear_artwork_review_queue():
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
-        if not tmdb_ok or not tgdb_ok:
+        libretro_ok, libretro_rows = provider_read_review_records("Libretro")
+        x360db_ok, x360db_rows = provider_read_review_records("x360db")
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
             raise RuntimeError("A review manifest could not be read; nothing was cleared.")
 
         # Remove only pending/undecided review rows. Preserve every SELECTED,
@@ -1761,21 +2220,38 @@ def archive_and_clear_artwork_review_queue():
             if str(row.get("SelectionStatus", "")).strip().upper()
             not in ("", "PENDING")
         ]
+        libretro_kept = [
+            row for row in libretro_rows
+            if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")
+        ]
+        x360db_kept = [
+            row for row in x360db_rows
+            if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")
+        ]
         tmdb_had_file = TMDB_REVIEW_MANIFEST_FILE.exists()
         tgdb_had_file = TGDB_REVIEW_MANIFEST_FILE.exists()
+        libretro_had_file = LIBRETRO_REVIEW_MANIFEST_FILE.exists()
+        x360db_had_file = X360DB_REVIEW_MANIFEST_FILE.exists()
         if not tmdb_write_csv_atomic(TMDB_REVIEW_MANIFEST_FILE, tmdb_kept, TMDB_MANIFEST_FIELDS):
             raise RuntimeError("Could not clear pending TMDB rows.")
-        if not tgdb_write_csv_atomic(TGDB_REVIEW_MANIFEST_FILE, tgdb_kept, TGDB_REVIEW_FIELDS):
-            # Restore both manifests from the verified snapshot on partial failure.
-            for original, backup, existed in (
+        write_specs = (
+            (TGDB_REVIEW_MANIFEST_FILE, tgdb_kept, TGDB_REVIEW_FIELDS),
+            (LIBRETRO_REVIEW_MANIFEST_FILE, libretro_kept, ART_PROVIDER_FIELDS),
+            (X360DB_REVIEW_MANIFEST_FILE, x360db_kept, ART_PROVIDER_FIELDS),
+        )
+        if not all(tgdb_write_csv_atomic(path, rows, fields) for path, rows, fields in write_specs):
+            restore_specs = (
                 (TMDB_REVIEW_MANIFEST_FILE, archive_root / "TMDB-Artwork-Candidates.csv", tmdb_had_file),
                 (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv", tgdb_had_file),
-            ):
+                (LIBRETRO_REVIEW_MANIFEST_FILE, archive_root / "Libretro-Artwork-Candidates.csv", libretro_had_file),
+                (X360DB_REVIEW_MANIFEST_FILE, archive_root / "x360db-Artwork-Candidates.csv", x360db_had_file),
+            )
+            for original, backup, existed in restore_specs:
                 if existed and backup.is_file():
                     shutil.copy2(backup, original)
                 elif not existed:
                     original.unlink(missing_ok=True)
-            raise RuntimeError("Could not clear pending TheGamesDB rows; original manifests were restored.")
+            raise RuntimeError("Could not clear one or more pending manifests; original manifests were restored.")
 
         return True, str(archive_root), (
             "Review queue cleared. Both original manifests and candidate folders "
@@ -3212,7 +3688,9 @@ class PortableStorefrontHub(ctk.CTk):
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
-        if not tmdb_ok or not tgdb_ok:
+        libretro_ok, libretro_rows = provider_read_review_records("Libretro")
+        x360db_ok, x360db_rows = provider_read_review_records("x360db")
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
             ctk.CTkLabel(
                 self.review_frame,
                 text="Could not read one of the artwork review manifests. No changes were made.",
@@ -3231,6 +3709,12 @@ class PortableStorefrontHub(ctk.CTk):
                 record = dict(row)
                 record["Provider"] = "TheGamesDB"
                 pending.append(record)
+        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows)):
+            for row in rows:
+                if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                    record = dict(row)
+                    record["Provider"] = provider
+                    pending.append(record)
 
         pending.sort(key=lambda r: (
             str(r.get("Provider", "")),
@@ -3242,7 +3726,9 @@ class PortableStorefrontHub(ctk.CTk):
             heading,
             text=f"{len(pending)} pending candidate(s)  •  "
                  f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
-                 f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}",
+                 f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}  •  "
+                 f"Libretro: {sum(1 for r in pending if r['Provider'] == 'Libretro')}  •  "
+                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         )
         self.review_count_label.pack(anchor="w", pady=(4, 0))
@@ -3297,8 +3783,10 @@ class PortableStorefrontHub(ctk.CTk):
 
                 if provider == "TMDB":
                     poster_path = tmdb_approved_candidate_path(record)
-                else:
+                elif provider == "TheGamesDB":
                     poster_path = tgdb_candidate_path(record)
+                else:
+                    poster_path = provider_candidate_path(provider, record)
 
                 if poster_path:
                     try:
@@ -3331,12 +3819,15 @@ class PortableStorefrontHub(ctk.CTk):
                 if provider == "TMDB":
                     ref_line = f"TMDB ID: {record.get('TMDB_ID', 'Unknown')}"
                     artwork_line = f"Poster path: {record.get('PosterPath', 'Unknown')}"
-                else:
+                elif provider == "TheGamesDB":
                     ref_line = (
                         f"TheGamesDB ID: {record.get('TheGamesDBGameID', 'Unknown')}  •  "
                         f"Platform ID: {record.get('PlatformID', 'Unknown')}"
                     )
                     artwork_line = f"Artwork file: {record.get('ArtworkFile', 'Unknown')}"
+                else:
+                    ref_line = f"{provider} reference: {record.get('ProviderGameID', 'Unknown')}"
+                    artwork_line = f"Artwork URL: {record.get('ArtworkURL', 'Unknown')}"
 
                 for line in (
                     f"Provider: {provider}",
@@ -3514,11 +4005,13 @@ class PortableStorefrontHub(ctk.CTk):
             tmdb_approved_candidate_path(candidate)
             if provider == "TMDB"
             else tgdb_candidate_path(candidate)
+            if provider == "TheGamesDB"
+            else provider_candidate_path(provider, candidate)
         )
         if source is None:
             return False
 
-        if provider == "TheGamesDB":
+        if provider in ("TheGamesDB", "Libretro", "x360db"):
             item_id = str(candidate.get("GameVaultItemID", "")).strip()
             return bool(item_id) and copy_artwork_to_cache(
                 source, HDD_ART / f"{item_id}.jpg"
@@ -3545,19 +4038,25 @@ class PortableStorefrontHub(ctk.CTk):
         provider = str(record.get("Provider", "TMDB")).strip()
         if provider == "TheGamesDB":
             return ("TheGamesDB",) + tgdb_candidate_key(record)
+        if provider in ("Libretro", "x360db"):
+            return (provider,) + provider_candidate_key(record)
         return ("TMDB",) + tmdb_candidate_record_key(record)
 
     def _sync_review_artwork_pending_ui(self):
         """Remove decided cards in place without rebuilding posters or groups."""
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
-        if not tmdb_ok or not tgdb_ok:
+        libretro_ok, libretro_rows = provider_read_review_records("Libretro")
+        x360db_ok, x360db_rows = provider_read_review_records("x360db")
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
             # Keep the visible queue intact if its manifests cannot be re-read.
             return
 
         pending_keys = set()
         pending_tmdb = 0
         pending_tgdb = 0
+        pending_libretro = 0
+        pending_x360db = 0
         for row in tmdb_rows:
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TMDB",) + tmdb_candidate_record_key(row))
@@ -3566,6 +4065,14 @@ class PortableStorefrontHub(ctk.CTk):
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TheGamesDB",) + tgdb_candidate_key(row))
                 pending_tgdb += 1
+        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows)):
+            for row in rows:
+                if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                    pending_keys.add((provider,) + provider_candidate_key(row))
+                    if provider == "Libretro":
+                        pending_libretro += 1
+                    else:
+                        pending_x360db += 1
 
         for card_key, entry in list(self.review_card_widgets.items()):
             if card_key in pending_keys:
@@ -3591,11 +4098,12 @@ class PortableStorefrontHub(ctk.CTk):
                         pass
                 self.review_group_card_counts.pop(group_key, None)
 
-        total_pending = pending_tmdb + pending_tgdb
+        total_pending = pending_tmdb + pending_tgdb + pending_libretro + pending_x360db
         if self.review_count_label is not None:
             self.review_count_label.configure(
                 text=f"{total_pending} pending candidate(s)  •  "
-                     f"TMDB: {pending_tmdb}  •  TheGamesDB: {pending_tgdb}"
+                     f"TMDB: {pending_tmdb}  •  TheGamesDB: {pending_tgdb}  •  "
+                     f"Libretro: {pending_libretro}  •  x360db: {pending_x360db}"
             )
         if total_pending == 0 and self.review_empty_label is None:
             self.review_empty_label = ctk.CTkLabel(
@@ -3614,6 +4122,8 @@ class PortableStorefrontHub(ctk.CTk):
             tmdb_set_review_decision(candidate, decision, reason)
             if provider == "TMDB"
             else tgdb_set_review_decision(candidate, decision, reason)
+            if provider == "TheGamesDB"
+            else provider_set_review_decision(provider, candidate, decision, reason)
         )
         if result != "OK":
             messagebox.showerror(
@@ -3687,26 +4197,44 @@ class PortableStorefrontHub(ctk.CTk):
 
     def _fetch_game_artwork_worker(self):
         scanned = matched = staged = no_results = download_errors = api_errors = 0
+        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0}
         try:
             targets = tgdb_scan_allowed_game_targets()
             scanned = len(targets)
             for index, item in enumerate(targets, 1):
-                self.after(0, lambda i=index, n=scanned, title=item["title"]:
+                self.after(0, lambda i=index, n=scanned:
                     self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
-                # Restore only a previously explicit TheGamesDB approval if its
-                # cache image is missing. This is recovery, not automatic selection.
-                approved_record = tgdb_approved_record(item)
-                if approved_record is not None:
-                    restored = fetch_thegamesdb_approved_cover(
-                        item, HDD_ART / f"{item['id']}.jpg"
-                    )
-                    if restored:
-                        staged += 1
-                    else:
-                        download_errors += 1
-                    continue
+                provider = (
+                    "x360db" if str(item.get("system", "")).casefold() == "xbox 360"
+                    else "Libretro" if str(item.get("system", "")) in LIBRETRO_SYSTEM_REPOS
+                    else "TheGamesDB"
+                )
+                provider_counts[provider] += 1
 
-                status, found, saved, failed = tgdb_search_and_stage(item)
+                if provider == "TheGamesDB":
+                    approved_record = tgdb_approved_record(item)
+                    if approved_record is not None:
+                        if not fetch_thegamesdb_approved_cover(
+                            item, HDD_ART / f"{item['id']}.jpg"
+                        ):
+                            download_errors += 1
+                        continue
+                    status, found, saved, failed = tgdb_search_and_stage(item)
+                else:
+                    approved_record = provider_approved_record(provider, item)
+                    if approved_record is not None:
+                        cache_image = HDD_ART / f"{item['id']}.jpg"
+                        if not tgdb_valid_image(cache_image):
+                            if not artwork_provider_download(
+                                approved_record.get("ArtworkURL", ""), cache_image
+                            ):
+                                download_errors += 1
+                        continue
+                    status, found, saved = (
+                        x360db_fetch_and_stage(item) if provider == "x360db"
+                        else libretro_fetch_and_stage(item)
+                    )
+                    failed = 1 if status == "DOWNLOAD_ERROR" else 0
                 matched += found
                 staged += saved
                 download_errors += failed
@@ -3715,13 +4243,16 @@ class PortableStorefrontHub(ctk.CTk):
                 elif status not in ("CANDIDATES",):
                     api_errors += 1
                 self.set_status(
-                    f"TheGamesDB • {index}/{scanned}: {item['title']} • "
+                    f"{provider} • {index}/{scanned}: {item['title']} • "
                     f"{saved} candidate image(s) staged"
                 )
             self.set_status(
                 f"Game artwork scan complete — scanned {scanned}, matched {matched}, "
                 f"staged {staged}, no results {no_results}, download errors {download_errors}, "
-                f"API/manifest errors {api_errors}. Review candidates before selecting."
+                f"provider/API/manifest errors {api_errors}. "
+                f"Sources: TheGamesDB {provider_counts['TheGamesDB']}, "
+                f"Libretro {provider_counts['Libretro']}, x360db {provider_counts['x360db']}. "
+                "Review candidates before selecting."
             )
         except Exception as exc:
             self.set_status(f"Game artwork fetch stopped: {exc}")
