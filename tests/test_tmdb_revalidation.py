@@ -5,6 +5,7 @@ import tempfile
 import re
 import unicodedata
 import unittest
+import urllib.parse
 from pathlib import Path
 
 
@@ -358,6 +359,8 @@ ART_PROVIDER_FUNCTIONS = {
     "libretro_base_title",
     "libretro_candidate_matches",
     "x360db_candidate_matches",
+    "libretro_cdn_folder",
+    "libretro_direct_candidate_entries",
 }
 
 
@@ -376,6 +379,7 @@ def load_art_provider_helpers():
         "unicodedata": unicodedata,
         "re": re,
         "Path": Path,
+        "urllib": urllib,
     }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ART_PROVIDER_SOURCE), "exec"), namespace)
     return namespace
@@ -508,3 +512,41 @@ class GameArtworkScanBreakdownTests(unittest.TestCase):
 
     def test_empty_scan_returns_empty_breakdown(self):
         self.assertEqual(self.breakdown([]), {})
+
+
+class LibretroCdnArtworkTests(unittest.TestCase):
+    def setUp(self):
+        self.helpers = load_art_provider_helpers()
+
+    def test_repository_name_maps_to_public_cdn_folder(self):
+        folder = self.helpers["libretro_cdn_folder"]
+        self.assertEqual(
+            folder("Nintendo_-_Nintendo_Entertainment_System"),
+            "Nintendo - Nintendo Entertainment System",
+        )
+        self.assertEqual(
+            folder("Sony_-_PlayStation_2"),
+            "Sony - PlayStation 2",
+        )
+
+    def test_direct_candidate_uses_encoded_exact_title_and_cdn(self):
+        candidates = self.helpers["libretro_direct_candidate_entries"](
+            {"title": "Pokémon: Red Version"},
+            "Nintendo_-_Game_Boy_Advance",
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["name"], "Pokémon_ Red Version.png")
+        self.assertTrue(
+            candidates[0]["download_url"].startswith(
+                "https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/"
+            )
+        )
+        self.assertIn("%C3%A9", candidates[0]["download_url"])
+
+    def test_direct_candidate_skips_blank_titles(self):
+        self.assertEqual(
+            self.helpers["libretro_direct_candidate_entries"](
+                {"title": " "}, "Nintendo_-_Game_Boy_Advance"
+            ),
+            [],
+        )
