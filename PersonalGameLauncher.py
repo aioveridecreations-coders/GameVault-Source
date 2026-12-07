@@ -1028,18 +1028,25 @@ def tgdb_recovery_records_from_payload(targets, candidate_files, payload):
         if not candidate_title or tgdb_normalize_title(filename_title) != tgdb_normalize_title(candidate_title):
             continue
         game_platform = str(game.get("platform", "")).strip()
-        matching_targets = []
-        for item in targets:
-            if not tgdb_title_is_relevant(str(item.get("title", "")), candidate_title):
-                continue
+        title_matches = [
+            item for item in targets
+            if tgdb_title_is_relevant(str(item.get("title", "")), candidate_title)
+        ]
+        if len(title_matches) == 1:
+            item = title_matches[0]
             expected_platform = tgdb_platform_id(item)
             if expected_platform is not None and str(expected_platform) != game_platform:
                 continue
-            matching_targets.append(item)
-        # Never guess when the same title could belong to multiple platforms/items.
-        if len(matching_targets) != 1:
-            continue
-        item = matching_targets[0]
+        else:
+            # If a title occurs on multiple systems, require an explicit platform match.
+            platform_matches = [
+                item for item in title_matches
+                if tgdb_platform_id(item) is not None
+                and str(tgdb_platform_id(item)) == game_platform
+            ]
+            if len(platform_matches) != 1:
+                continue
+            item = platform_matches[0]
         front_images = [
             image for image in image_data.get(game_id, [])
             if isinstance(image, dict)
@@ -1049,7 +1056,7 @@ def tgdb_recovery_records_from_payload(targets, candidate_files, payload):
             and ".." not in Path(str(image.get("filename", ""))).parts
         ]
         relative_image = image_path.name
-        for image in front_images:
+        for image in front_images[:1]:
             records.append({
                 "GameVaultItemID": str(item.get("id", "")),
                 "MediaType": "GAMES",
