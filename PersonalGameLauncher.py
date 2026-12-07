@@ -637,10 +637,16 @@ def tmdb_search_with_status(media_type: str, title: str, year=None):
         return "SUCCESS", results
 
     except Exception as exc:
-        tmdb_write_json_atomic(status_file, {
+        error_record = {
             "retry_after": time.time() + TMDB_RETRY_SECONDS,
             "error_type": type(exc).__name__,
-        })
+            "error_message": str(exc)[:500],
+            "recorded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        http_status = getattr(exc, "code", None)
+        if http_status is not None:
+            error_record["http_status"] = int(http_status)
+        tmdb_write_json_atomic(status_file, error_record)
         return "ERROR", []
 
     finally:
@@ -3590,12 +3596,62 @@ class PortableStorefrontHub(ctk.CTk):
                     })
                 else:
                     api_errors += 1
-                    error_details.append({
+                    media_type = str(item.get("media_type", "")).upper()
+                    tmdb_type = "tv" if media_type == "TV" else "movie"
+                    search_title = (
+                        tmdb_tv_search_title(item)
+                        if media_type == "TV"
+                        else str(item.get("title", "")).strip()
+                    )
+                    search_year = tmdb_extract_year(search_title)
+                    search_identity = tmdb_cache_identity(
+                        tmdb_type, search_title, search_year
+                    )
+                    status_file = (
+                        TMDB_METADATA_DIR / "Search-Status"
+                        / f"{search_identity}.json"
+                    )
+                    diagnostic = {
                         "title": item.get("title", ""),
-                        "media_type": item.get("media_type", ""),
+                        "media_type": media_type,
                         "status": status,
-                        "detail": "TMDB search/API or input status; see status code."
-                    })
+                        "detail": "TMDB search/API or input status; see diagnostic fields.",
+                    }
+                    try:
+                        if status_file.is_file():
+                            saved_status = json.loads(
+                                status_file.read_text(encoding="utf-8")
+                            )
+                            retry_after = float(saved_status.get("retry_after", 0))
+                            diagnostic["error_type"] = saved_status.get(
+                                "error_type", ""
+                            )
+                            diagnostic["error_message"] = saved_status.get(
+                                "error_message", ""
+                            )
+                            if saved_status.get("http_status") is not None:
+                                diagnostic["http_status"] = saved_status.get(
+                                    "http_status"
+                                )
+                            if saved_status.get("recorded_at"):
+                                diagnostic["recorded_at"] = saved_status.get(
+                                    "recorded_at"
+                                )
+                            diagnostic["retry_after_epoch"] = retry_after
+                            diagnostic["retry_in_seconds"] = max(
+                                0, int(retry_after - time.time())
+                            )
+                            if status == "DEFERRED":
+                                diagnostic["detail"] = (
+                                    "Search postponed by the saved retry window; "
+                                    "the original failure is shown in error fields."
+                                )
+                    except Exception as diagnostic_exc:
+                        diagnostic["diagnostic_read_error"] = (
+                            f"{type(diagnostic_exc).__name__}: "
+                            f"{str(diagnostic_exc)[:200]}"
+                        )
+                    error_details.append(diagnostic)
                 self.set_status(
                     f"TMDB • {index}/{scanned}: {item['title']} • status {status}"
                 )
