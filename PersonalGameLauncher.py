@@ -418,19 +418,17 @@ def tmdb_title_is_relevant(search_title: str, candidate_title: str,
     found = tmdb_normalize_title(candidate_title)
     if not wanted or not found:
         return False
+    expected_year = tmdb_extract_year(search_title)
+    actual_year = tmdb_extract_year(release_date)
+    if expected_year and actual_year and abs(expected_year - actual_year) > 2:
+        return False
     if wanted == found:
         return True
     wanted_tokens = set(wanted.split())
     found_tokens = set(found.split())
     overlap = len(wanted_tokens & found_tokens) / max(1, len(wanted_tokens | found_tokens))
     ratio = difflib.SequenceMatcher(None, wanted, found).ratio()
-    if ratio < 0.78 or overlap < 0.75:
-        return False
-    expected_year = tmdb_extract_year(search_title)
-    actual_year = tmdb_extract_year(release_date)
-    if expected_year and actual_year and abs(expected_year - actual_year) > 2:
-        return False
-    return True
+    return ratio >= 0.78 and overlap >= 0.75
 
 
 def tmdb_cache_identity(media_type: str, title: str, year=None) -> str:
@@ -3053,6 +3051,19 @@ class PortableStorefrontHub(ctk.CTk):
             for index, item in enumerate(targets, 1):
                 self.after(0, lambda i=index, n=scanned, title=item["title"]:
                     self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
+                # Restore only a previously explicit TheGamesDB approval if its
+                # cache image is missing. This is recovery, not automatic selection.
+                approved_record = tgdb_approved_record(item)
+                if approved_record is not None:
+                    restored = fetch_thegamesdb_approved_cover(
+                        item, HDD_ART / f"{item['id']}.jpg"
+                    )
+                    if restored:
+                        staged += 1
+                    else:
+                        download_errors += 1
+                    continue
+
                 status, found, saved, failed = tgdb_search_and_stage(item)
                 matched += found
                 staged += saved
