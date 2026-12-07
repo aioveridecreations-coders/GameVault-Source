@@ -1459,6 +1459,84 @@ def tmdb_read_csv_records(path: Path):
         return False, []
 
 
+def archive_and_clear_artwork_review_queue():
+    """
+    Back up both review manifests and candidate folders, verify every copied
+    file, then reset only the active review manifests. Approval manifests,
+    artwork cache, metadata, and candidate source folders are never modified.
+    """
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    archive_root = (
+        HDD_GAMES / "_GameVault" / "Artwork" / "Review-Archives"
+        / f"Review-Queue-{stamp}"
+    )
+    sources = (
+        (TMDB_REVIEW_MANIFEST_FILE, archive_root / "TMDB-Artwork-Candidates.csv"),
+        (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv"),
+        (TMDB_CANDIDATE_DIR, archive_root / "Candidates" / "TMDB"),
+        (TGDB_CANDIDATE_DIR, archive_root / "Candidates" / "TheGamesDB"),
+    )
+    copied = []
+    try:
+        archive_root.mkdir(parents=True, exist_ok=False)
+        for source, destination in sources:
+            if not source.exists():
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, destination)
+            else:
+                shutil.copy2(source, destination)
+            copied.append((source, destination))
+
+        def file_digest(path):
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+
+        for source, destination in copied:
+            if source.is_dir():
+                source_files = sorted(p.relative_to(source) for p in source.rglob("*") if p.is_file())
+                backup_files = sorted(p.relative_to(destination) for p in destination.rglob("*") if p.is_file())
+                if source_files != backup_files:
+                    raise RuntimeError(f"Backup file list verification failed: {source.name}")
+                for relative in source_files:
+                    if file_digest(source / relative) != file_digest(destination / relative):
+                        raise RuntimeError(f"Backup verification failed: {relative}")
+            elif file_digest(source) != file_digest(destination):
+                raise RuntimeError(f"Backup verification failed: {source.name}")
+
+        tmdb_ok, _ = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        tgdb_ok, _ = tgdb_read_review_records()
+        if not tmdb_ok or not tgdb_ok:
+            raise RuntimeError("A review manifest could not be read; nothing was cleared.")
+
+        tmdb_had_file = TMDB_REVIEW_MANIFEST_FILE.exists()
+        tgdb_had_file = TGDB_REVIEW_MANIFEST_FILE.exists()
+        if not tmdb_write_csv_atomic(TMDB_REVIEW_MANIFEST_FILE, [], TMDB_MANIFEST_FIELDS):
+            raise RuntimeError("Could not reset the TMDB review manifest.")
+        if not tgdb_write_csv_atomic(TGDB_REVIEW_MANIFEST_FILE, [], TGDB_REVIEW_FIELDS):
+            # Restore both manifests from the verified snapshot on partial failure.
+            for original, backup, existed in (
+                (TMDB_REVIEW_MANIFEST_FILE, archive_root / "TMDB-Artwork-Candidates.csv", tmdb_had_file),
+                (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv", tgdb_had_file),
+            ):
+                if existed and backup.is_file():
+                    shutil.copy2(backup, original)
+                elif not existed:
+                    original.unlink(missing_ok=True)
+            raise RuntimeError("Could not reset the TheGamesDB manifest; original manifests were restored.")
+
+        return True, str(archive_root), (
+            "Review queue cleared. Both original manifests and candidate folders "
+            "were backed up and SHA-256 verified. Approved artwork and caches were untouched."
+        )
+    except Exception as exc:
+        return False, str(archive_root), f"Cleanup stopped safely: {exc}"
+
+
 def tmdb_write_csv_atomic(path: Path, records, fieldnames=None) -> bool:
     """Write a CSV atomically without leaving a partially written manifest."""
     temp_path = None
@@ -2799,6 +2877,37 @@ class PortableStorefrontHub(ctk.CTk):
             ).pack(fill="x", pady=1)
 
 
+    def _archive_and_clear_review_queue(self):
+        if self.art_job_active:
+            messagebox.showwarning(
+                "Artwork fetch is running",
+                "Wait for the current artwork fetch to finish before clearing the review queue.",
+            )
+            return
+        confirmed = messagebox.askyesno(
+            "Archive and clear artwork review queue",
+            "This will first create and verify a backup of both review manifests "
+            "and both provider candidate folders. Only after verification will "
+            "the active review manifests be reset. Approved artwork, approval "
+            "records, the artwork cache, and source candidate folders will remain untouched.\\n\\n"
+            "Continue?",
+            icon="warning",
+        )
+        if not confirmed:
+            return
+        success, archive_path, detail = archive_and_clear_artwork_review_queue()
+        if success:
+            messagebox.showinfo(
+                "Artwork review queue cleared",
+                f"{detail}\\n\\nBackup location:\\n{archive_path}",
+            )
+            self.refresh_review_artwork()
+        else:
+            messagebox.showerror(
+                "Artwork review queue was not cleared",
+                f"{detail}\\n\\nCheck the backup folder before retrying.",
+            )
+
     def refresh_review_artwork(self):
         """Read-only combined review queue for TheGamesDB and TMDB candidates."""
         for child in self.review_frame.winfo_children():
@@ -2810,7 +2919,16 @@ class PortableStorefrontHub(ctk.CTk):
         ctk.CTkLabel(
             heading, text="Artwork Review Queue",
             font=ctk.CTkFont(size=22, weight="bold"), text_color="#ffffff",
-        ).pack(anchor="w")
+        ).pack(anchor="w", side="left")
+        ctk.CTkButton(
+            heading,
+            text="Archive & Clear Pending Queue",
+            width=220,
+            height=30,
+            fg_color="#7c4a24",
+            hover_color="#995d2d",
+            command=self._archive_and_clear_review_queue,
+        ).pack(side="right")
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
