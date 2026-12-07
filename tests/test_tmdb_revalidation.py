@@ -233,9 +233,8 @@ class TheGamesDBCSVManifestTests(unittest.TestCase):
         raw = self.manifest.read_bytes()
         self.assertEqual(raw.count(b"\r\n"), 2)
         self.assertNotIn(b"\\r\\n", raw)
-        rows = list(csv.DictReader(self.manifest.open(
-            "r", encoding="utf-8-sig", newline=""
-        )))
+        with self.manifest.open("r", encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["GameVaultTitle"], "The Simpsons Game")
         self.assertEqual(len(rows[0]), len(TGDB_FIELDS))
