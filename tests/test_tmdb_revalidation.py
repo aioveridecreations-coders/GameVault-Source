@@ -349,3 +349,116 @@ class TheGamesDBCandidateRecoveryTests(unittest.TestCase):
             self.targets, [wrong_name], self.payload
         )
         self.assertEqual(rows, [])
+
+
+
+ART_PROVIDER_SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
+ART_PROVIDER_FUNCTIONS = {
+    "artwork_provider_normalize_title",
+    "libretro_base_title",
+    "libretro_candidate_matches",
+    "x360db_candidate_matches",
+}
+
+
+def load_art_provider_helpers():
+    tree = ast.parse(ART_PROVIDER_SOURCE.read_text(encoding="utf-8"))
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in ART_PROVIDER_FUNCTIONS
+    ]
+    found = {node.name for node in nodes}
+    if found != ART_PROVIDER_FUNCTIONS:
+        raise AssertionError(
+            f"Missing artwork-provider helpers: {sorted(ART_PROVIDER_FUNCTIONS - found)}"
+        )
+    namespace = {
+        "unicodedata": unicodedata,
+        "re": re,
+        "Path": Path,
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(ART_PROVIDER_SOURCE), "exec"), namespace)
+    return namespace
+
+
+class AdditionalArtworkProviderMatchingTests(unittest.TestCase):
+    def setUp(self):
+        self.helpers = load_art_provider_helpers()
+
+    def test_libretro_exact_rom_filename_match(self):
+        matches = self.helpers["libretro_candidate_matches"](
+            {"title": "Contra (USA)"},
+            [
+                {"name": "Contra (USA).png", "type": "file", "download_url": "https://example.test/a.png"},
+                {"name": "Contra Force (USA).png", "type": "file", "download_url": "https://example.test/b.png"},
+            ],
+        )
+        self.assertEqual([row["name"] for row in matches], ["Contra (USA).png"])
+
+    def test_libretro_allows_same_base_title_region_variant_for_review(self):
+        matches = self.helpers["libretro_candidate_matches"](
+            {"title": "Super Mario World (USA)"},
+            [
+                {"name": "Super Mario World (Europe).png", "type": "file"},
+                {"name": "Super Mario World 2 (USA).png", "type": "file"},
+            ],
+        )
+        self.assertEqual([row["name"] for row in matches], ["Super Mario World (Europe).png"])
+
+    def test_libretro_rejects_unrelated_title(self):
+        matches = self.helpers["libretro_candidate_matches"](
+            {"title": "Contra"},
+            [{"name": "Contra Force (USA).png", "type": "file"}],
+        )
+        self.assertEqual(matches, [])
+
+    def test_x360db_requires_exact_normalized_title(self):
+        matches = self.helpers["x360db_candidate_matches"](
+            {"title": "The Simpsons Game"},
+            [
+                {"id": "58410ABC", "title": "The Simpsons Game", "boxart": "https://example.test/a.jpg"},
+                {"id": "58410DEF", "title": "The Simpsons Game Demo", "boxart": "https://example.test/b.jpg"},
+            ],
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["id"], "58410ABC")
+
+    def test_x360db_rejects_missing_or_non_http_artwork(self):
+        matches = self.helpers["x360db_candidate_matches"](
+            {"title": "Example Game"},
+            [
+                {"id": "12345678", "title": "Example Game", "boxart": ""},
+                {"id": "87654321", "title": "Example Game", "boxart": "file:///tmp/cover.jpg"},
+            ],
+        )
+        self.assertEqual(matches, [])
+
+    def test_provider_title_normalization_handles_accents_and_punctuation(self):
+        normalize = self.helpers["artwork_provider_normalize_title"]
+        self.assertEqual(normalize("Pokémon: Red Version"), normalize("Pokemon Red Version"))
+
+    def test_game_fetch_routes_xbox_and_supported_roms_to_separate_providers(self):
+        source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
+        self.assertIn('"x360db" if str(item.get("system", "")).casefold() == "xbox 360"', source)
+        self.assertIn('else "Libretro" if str(item.get("system", "")) in LIBRETRO_SYSTEM_REPOS', source)
+        self.assertIn('else "TheGamesDB"', source)
+
+    def test_music_is_not_added_to_libretro_or_x360db_scan(self):
+        source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
+        worker_start = source.index("    def _fetch_game_artwork_worker(self):")
+        worker_end = source.index("    def start_fetch_media_artwork(self):", worker_start)
+        worker = source[worker_start:worker_end]
+        self.assertIn("tgdb_scan_allowed_game_targets()", worker)
+        self.assertNotIn("build_music_groups", worker)
+        self.assertNotIn("AUDIO_EXTENSIONS", worker)
+
+    def test_new_providers_have_separate_manifests_and_approval_files(self):
+        source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
+        for name in (
+            "LIBRETRO_REVIEW_MANIFEST_FILE",
+            "LIBRETRO_APPROVAL_FILE",
+            "X360DB_REVIEW_MANIFEST_FILE",
+            "X360DB_APPROVAL_FILE",
+        ):
+            self.assertIn(name, source)
+        self.assertIn('provider_set_review_decision(provider, candidate, decision, reason)', source)
