@@ -99,6 +99,20 @@ class TMDBPendingRevalidationTests(unittest.TestCase):
         self.assertEqual([item["index"] for item in plan], [0])
         self.assertIn("Title mismatch", plan[0]["reason"])
 
+    def test_accented_and_unaccented_title_are_equivalent(self):
+        reason = HELPERS["tmdb_candidate_rejection_reason"](
+            "Joker Folie A Deux",
+            "Joker: Folie à Deux",
+            "2024-10-04",
+        )
+        self.assertEqual(reason, "")
+
+    def test_accent_normalization_does_not_allow_unrelated_titles(self):
+        relevant = HELPERS["tmdb_title_is_relevant"]
+        self.assertFalse(
+            relevant("Joker Folie A Deux", "Joker: Folie à Deux - Making Of", "2024-10-04")
+        )
+
     def test_unknown_year_does_not_reject_exact_title(self):
         reason = HELPERS["tmdb_candidate_rejection_reason"](
             "Example Film (2020)",
