@@ -7,6 +7,7 @@ import json
 import csv
 import math
 import hashlib
+import difflib
 import random
 import tempfile
 import urllib.parse
@@ -339,6 +340,16 @@ TGDB_CONFIG_DIR = HDD_GAMES / "_GameVault" / "Config"
 TGDB_APPROVAL_FILE = TGDB_CONFIG_DIR / "Artwork-Candidate-Selection.csv"
 TGDB_KEY_FILE = TGDB_CONFIG_DIR / "thegamesdb.key"
 TGDB_IMAGE_BASE = "https://cdn.thegamesdb.net/images/medium/"
+TGDB_API_BASE = "https://api.thegamesdb.net/v1.1"
+TGDB_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "TheGamesDB"
+TGDB_REVIEW_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Reviews"
+TGDB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "TheGamesDB-Artwork-Candidates.csv"
+TGDB_REVIEW_FIELDS = (
+    "GameVaultItemID", "MediaType", "GameVaultTitle", "GameVaultCategory",
+    "SearchTitle", "PlatformID", "TheGamesDBGameID", "CandidateTitle",
+    "ReleaseDate", "ArtworkFile", "CandidateImage", "SelectionStatus",
+    "ReviewReason",
+)
 
 # Portable TMDB movie and TV artwork integration.
 TMDB_CONFIG_DIR = HDD_GAMES / "_GameVault" / "Config"
@@ -398,6 +409,28 @@ def tmdb_tv_search_title(item: dict) -> str:
     title = re.sub(r"(?i)\s+Season\s+\d+\s*$", "", title)
     title = re.sub(r"(?i)\s+S\d{1,2}\s*$", "", title)
     return title.strip()
+
+
+
+def tmdb_title_is_relevant(search_title: str, candidate_title: str,
+                           release_date: str = "") -> bool:
+    wanted = tmdb_normalize_title(search_title)
+    found = tmdb_normalize_title(candidate_title)
+    if not wanted or not found:
+        return False
+    if wanted == found:
+        return True
+    wanted_tokens = set(wanted.split())
+    found_tokens = set(found.split())
+    overlap = len(wanted_tokens & found_tokens) / max(1, len(wanted_tokens | found_tokens))
+    ratio = difflib.SequenceMatcher(None, wanted, found).ratio()
+    if ratio < 0.78 or overlap < 0.75:
+        return False
+    expected_year = tmdb_extract_year(search_title)
+    actual_year = tmdb_extract_year(release_date)
+    if expected_year and actual_year and abs(expected_year - actual_year) > 2:
+        return False
+    return True
 
 
 def tmdb_cache_identity(media_type: str, title: str, year=None) -> str:
@@ -796,6 +829,493 @@ def tgdb_valid_image(path: Path) -> bool:
             )
     except Exception:
         return False
+
+
+
+
+def tgdb_title_is_relevant(search_title: str, candidate_title: str) -> bool:
+    wanted = tgdb_normalize_title(search_title)
+    found = tgdb_normalize_title(candidate_title)
+    if not wanted or not found:
+        return False
+    if wanted == found:
+        return True
+    wanted_tokens = set(wanted.split())
+    found_tokens = set(found.split())
+    overlap = len(wanted_tokens & found_tokens) / max(1, len(wanted_tokens | found_tokens))
+    ratio = difflib.SequenceMatcher(None, wanted, found).ratio()
+    return ratio >= 0.78 and overlap >= 0.75
+
+
+def tgdb_read_review_records():
+    if not TGDB_REVIEW_MANIFEST_FILE.exists():
+        return True, []
+    try:
+        with TGDB_REVIEW_MANIFEST_FILE.open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            if not reader.fieldnames:
+                return False, []
+            return True, [dict(row) for row in reader]
+    except Exception:
+        return False, []
+
+
+def tgdb_write_csv_atomic(path: Path, records, fieldnames) -> bool:
+    temp_path = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8-sig", newline="",
+            prefix="gamevault-tgdb-", suffix=".tmp",
+            dir=str(path.parent), delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            writer = csv.DictWriter(
+                stream, fieldnames=list(fieldnames),
+                extrasaction="ignore", lineterminator="\\r\\n"
+            )
+            writer.writeheader()
+            for row in records:
+                writer.writerow({field: row.get(field, "") for field in fieldnames})
+        os.replace(str(temp_path), str(path))
+        temp_path = None
+        return True
+    except Exception:
+        return False
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def tgdb_candidate_key(record: dict):
+    return (
+        str(record.get("GameVaultItemID", "")).strip(),
+        str(record.get("TheGamesDBGameID", "")).strip(),
+        str(record.get("ArtworkFile", "")).strip(),
+    )
+
+
+def tgdb_candidate_path(record: dict):
+    relative = str(record.get("CandidateImage", "") or "").strip()
+    if not relative or Path(relative).is_absolute():
+        return None
+    try:
+        root = TGDB_CANDIDATE_DIR.resolve()
+        path = (root / relative).resolve()
+        path.relative_to(root)
+        return path if tgdb_valid_image(path) else None
+    except Exception:
+        return None
+
+
+def tgdb_merge_review_records(new_records) -> bool:
+    ok, existing = tgdb_read_review_records()
+    if not ok:
+        return False
+    merged = list(existing)
+    positions = {tgdb_candidate_key(row): i for i, row in enumerate(merged)}
+    for incoming in new_records:
+        row = {field: str(incoming.get(field, "") or "") for field in TGDB_REVIEW_FIELDS}
+        if not row["GameVaultItemID"] or not row["TheGamesDBGameID"].isdigit():
+            continue
+        if not row["ArtworkFile"].startswith("boxart/front/"):
+            continue
+        image = row["CandidateImage"]
+        if not image or Path(image).is_absolute() or tgdb_candidate_path(row) is None:
+            continue
+        if not row["SelectionStatus"]:
+            row["SelectionStatus"] = "PENDING"
+        key = tgdb_candidate_key(row)
+        if key in positions:
+            old = merged[positions[key]]
+            for field in TGDB_REVIEW_FIELDS:
+                if field not in ("SelectionStatus", "ReviewReason") and row.get(field):
+                    old[field] = row[field]
+            merged[positions[key]] = old
+        else:
+            positions[key] = len(merged)
+            merged.append(row)
+    return tgdb_write_csv_atomic(
+        TGDB_REVIEW_MANIFEST_FILE, merged, TGDB_REVIEW_FIELDS
+    )
+
+
+def tgdb_search_and_stage(item: dict):
+    """Search TheGamesDB only; download front-boxart candidates into the review area."""
+    if not TGDB_KEY_FILE.is_file():
+        return "TOKEN_MISSING", 0, 0, 0
+    try:
+        api_key = TGDB_KEY_FILE.read_text(encoding="utf-8-sig").strip()
+    except Exception:
+        return "TOKEN_ERROR", 0, 0, 0
+    if not api_key or any(ch.isspace() for ch in api_key):
+        return "TOKEN_INVALID", 0, 0, 0
+
+    title = str(item.get("title", "")).strip()
+    if not title:
+        return "INVALID_INPUT", 0, 0, 0
+
+    params = {
+        "apikey": api_key,
+        "name": title,
+        "include": "boxart,platform",
+        "page": "1",
+    }
+    platform_id = tgdb_platform_id(item)
+    if platform_id is not None:
+        params["filter[platform]"] = str(platform_id)
+
+    url = TGDB_API_BASE + "/Games/ByGameName?" + urllib.parse.urlencode(params)
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+        )
+        with urllib.request.urlopen(request, timeout=25) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return "API_ERROR", 0, 0, 0
+
+    if not isinstance(payload, dict) or str(payload.get("status", "")).casefold() != "success":
+        return "API_ERROR", 0, 0, 0
+
+    games = payload.get("data", {}).get("games", [])
+    boxart = payload.get("include", {}).get("boxart", {})
+    base_urls = boxart.get("base_url", {})
+    image_base = str(base_urls.get("medium") or base_urls.get("original") or TGDB_IMAGE_BASE)
+    image_data = boxart.get("data", {})
+    candidates = []
+    matched = 0
+    staged = 0
+    download_errors = 0
+
+    for game in games if isinstance(games, list) else []:
+        if not isinstance(game, dict):
+            continue
+        game_id = str(game.get("id", "")).strip()
+        candidate_title = str(game.get("game_title", "")).strip()
+        if not game_id.isdigit() or not tgdb_title_is_relevant(title, candidate_title):
+            continue
+        if platform_id is not None and str(game.get("platform", "")) != str(platform_id):
+            continue
+        images = image_data.get(game_id, [])
+        front_images = [
+            img for img in images
+            if isinstance(img, dict)
+            and str(img.get("type", "")).casefold() == "boxart"
+            and str(img.get("side", "")).casefold() == "front"
+            and str(img.get("filename", "")).startswith("boxart/front/")
+            and ".." not in Path(str(img.get("filename", ""))).parts
+        ]
+        for image in front_images:
+            matched += 1
+            artwork_file = str(image["filename"])
+            safe_title = re.sub(r"[^a-zA-Z0-9._-]+", "-", candidate_title).strip("-")[:70] or "game"
+            destination = TGDB_CANDIDATE_DIR / f"{game_id}-{safe_title}.jpg"
+            local_image = ""
+            if not tgdb_valid_image(destination):
+                temp_path = None
+                try:
+                    TGDB_CANDIDATE_DIR.mkdir(parents=True, exist_ok=True)
+                    image_url = image_base.rstrip("/") + "/" + urllib.parse.quote(artwork_file, safe="/")
+                    image_request = urllib.request.Request(
+                        image_url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+                    )
+                    with urllib.request.urlopen(image_request, timeout=25) as response:
+                        data = response.read()
+                    if len(data) <= 1500:
+                        raise ValueError("Image response too small")
+                    with tempfile.NamedTemporaryFile(
+                        prefix="gamevault-tgdb-candidate-", suffix=".tmp",
+                        dir=str(TGDB_CANDIDATE_DIR), delete=False
+                    ) as stream:
+                        temp_path = Path(stream.name)
+                        stream.write(data)
+                    if not tgdb_valid_image(temp_path):
+                        raise ValueError("Invalid image")
+                    if not tgdb_valid_image(destination):
+                        temp_path.replace(destination)
+                        temp_path = None
+                except Exception:
+                    download_errors += 1
+                finally:
+                    if temp_path is not None:
+                        try:
+                            temp_path.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+            if tgdb_valid_image(destination):
+                local_image = destination.resolve().relative_to(
+                    TGDB_CANDIDATE_DIR.resolve()
+                ).as_posix()
+                staged += 1
+            else:
+                download_errors += 1
+            if local_image:
+                candidates.append({
+                    "GameVaultItemID": str(item["id"]),
+                    "MediaType": "GAMES",
+                    "GameVaultTitle": title,
+                    "GameVaultCategory": str(item.get("category", "")),
+                    "SearchTitle": title,
+                    "PlatformID": str(platform_id or game.get("platform", "")),
+                    "TheGamesDBGameID": game_id,
+                    "CandidateTitle": candidate_title,
+                    "ReleaseDate": str(game.get("release_date", "") or ""),
+                    "ArtworkFile": artwork_file,
+                    "CandidateImage": local_image,
+                    "SelectionStatus": "PENDING",
+                    "ReviewReason": "",
+                })
+
+    if candidates and not tgdb_merge_review_records(candidates):
+        return "MANIFEST_ERROR", matched, staged, download_errors
+    return ("CANDIDATES" if candidates else "EMPTY"), matched, staged, download_errors
+
+
+def tgdb_set_review_decision(candidate: dict, decision: str, reason: str = "") -> str:
+    decision = str(decision or "").strip().upper()
+    if decision not in ("SELECTED", "REJECTED"):
+        return "INVALID_DECISION"
+    ok, review_rows = tgdb_read_review_records()
+    if not ok:
+        return "REVIEW_READ_ERROR"
+    key = tgdb_candidate_key(candidate)
+    matches = [i for i, row in enumerate(review_rows) if tgdb_candidate_key(row) == key]
+    if len(matches) != 1:
+        return "CANDIDATE_MISSING_OR_AMBIGUOUS"
+    row = dict(review_rows[matches[0]])
+    if decision == "SELECTED" and tgdb_candidate_path(row) is None:
+        return "CANDIDATE_IMAGE_INVALID"
+    row["SelectionStatus"] = decision
+    row["ReviewReason"] = "" if decision == "SELECTED" else str(reason or "").strip()
+    review_rows[matches[0]] = row
+
+    approval_rows = []
+    approval_fields = []
+    if TGDB_APPROVAL_FILE.exists():
+        try:
+            with TGDB_APPROVAL_FILE.open("r", encoding="utf-8-sig", newline="") as stream:
+                reader = csv.DictReader(stream)
+                approval_fields = list(reader.fieldnames or [])
+                approval_rows = [dict(r) for r in reader]
+        except Exception:
+            return "APPROVAL_READ_ERROR"
+
+    required_fields = [
+        "GameVaultItemID", "GameVaultCategory", "GameVaultTitle",
+        "PlatformID", "TheGamesDBGameID", "ArtworkFile",
+        "SelectionStatus", "ReviewReason",
+    ]
+    for field in required_fields:
+        if field not in approval_fields:
+            approval_fields.append(field)
+    if not approval_fields:
+        approval_fields = required_fields
+
+    identity = (
+        str(row.get("GameVaultCategory", "")).casefold(),
+        str(row.get("PlatformID", "")),
+        tgdb_normalize_title(row.get("GameVaultTitle", "")),
+    )
+    if decision == "SELECTED":
+        for old in approval_rows:
+            old_identity = (
+                str(old.get("GameVaultCategory", "")).casefold(),
+                str(old.get("PlatformID", "")),
+                tgdb_normalize_title(old.get("GameVaultTitle", "")),
+            )
+            if old_identity == identity and str(old.get("SelectionStatus", "")).upper() == "SELECTED":
+                old["SelectionStatus"] = "SUPERSEDED"
+        approval_rows.append({
+            "GameVaultItemID": row.get("GameVaultItemID", ""),
+            "GameVaultCategory": row.get("GameVaultCategory", ""),
+            "GameVaultTitle": row.get("GameVaultTitle", ""),
+            "PlatformID": row.get("PlatformID", ""),
+            "TheGamesDBGameID": row.get("TheGamesDBGameID", ""),
+            "ArtworkFile": row.get("ArtworkFile", ""),
+            "SelectionStatus": "SELECTED",
+            "ReviewReason": "",
+        })
+    else:
+        for old in approval_rows:
+            if (
+                str(old.get("TheGamesDBGameID", "")) == str(row.get("TheGamesDBGameID", ""))
+                and str(old.get("ArtworkFile", "")) == str(row.get("ArtworkFile", ""))
+                and str(old.get("SelectionStatus", "")).upper() == "SELECTED"
+            ):
+                old["SelectionStatus"] = "REJECTED"
+                old["ReviewReason"] = row["ReviewReason"]
+
+    old_review = TGDB_REVIEW_MANIFEST_FILE.read_bytes() if TGDB_REVIEW_MANIFEST_FILE.exists() else None
+    old_approval = TGDB_APPROVAL_FILE.read_bytes() if TGDB_APPROVAL_FILE.exists() else None
+    if not tgdb_write_csv_atomic(TGDB_REVIEW_MANIFEST_FILE, review_rows, TGDB_REVIEW_FIELDS):
+        return "REVIEW_WRITE_ERROR"
+    if not tgdb_write_csv_atomic(TGDB_APPROVAL_FILE, approval_rows, approval_fields):
+        try:
+            if old_review is None:
+                TGDB_REVIEW_MANIFEST_FILE.unlink(missing_ok=True)
+            else:
+                TGDB_REVIEW_MANIFEST_FILE.write_bytes(old_review)
+            if old_approval is None:
+                TGDB_APPROVAL_FILE.unlink(missing_ok=True)
+            else:
+                TGDB_APPROVAL_FILE.write_bytes(old_approval)
+        except Exception:
+            return "ROLLBACK_ERROR"
+        return "APPROVAL_WRITE_ERROR"
+    return "OK"
+
+
+def copy_artwork_to_cache(source_path: Path, dest_path: Path) -> bool:
+    """Copy validated artwork atomically; called only after an explicit Select."""
+    temp_path = None
+    try:
+        if not tgdb_valid_image(source_path):
+            return False
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            prefix="gamevault-selected-art-", suffix=".tmp",
+            dir=str(dest_path.parent), delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            with Path(source_path).open("rb") as source:
+                shutil.copyfileobj(source, stream)
+        if not tgdb_valid_image(temp_path):
+            return False
+        os.replace(str(temp_path), str(dest_path))
+        temp_path = None
+        return tgdb_valid_image(dest_path)
+    except Exception:
+        return False
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def tgdb_scan_allowed_game_targets():
+    """Recursively discover game titles only beneath the four approved top-level folders."""
+    targets = {}
+    allowed = (
+        (HDD_GAMES / "Amazon Games", "Amazon"),
+        (HDD_GAMES / "Emulation", "Emulation"),
+        (HDD_GAMES / "GOG", "GOG"),
+        (HDD_GAMES / "GOG Offline Installer", "GOG"),
+    )
+
+    def ignored_path(path: Path, root: Path) -> bool:
+        try:
+            parts = path.relative_to(root).parts
+        except Exception:
+            return True
+        return any(
+            part.startswith("_") or part.startswith(".")
+            or part.lower() in {"system volume information", "$recycle.bin"}
+            for part in parts
+        )
+
+    for root, category in allowed:
+        if not root.is_dir():
+            continue
+        if category == "Emulation":
+            for rom in root.rglob("*"):
+                if not rom.is_file() or ignored_path(rom, root):
+                    continue
+                if rom.suffix.lower() not in ROM_EXTENSIONS:
+                    continue
+                if rom.suffix.lower() == ".bin" and rom.with_suffix(".cue").exists():
+                    continue
+                rel = rom.relative_to(root)
+                parts = rel.parts
+                system = ""
+                if len(parts) >= 2 and parts[0].casefold() == "xbox 360":
+                    system = "Xbox 360"
+                else:
+                    for part in parts[:-1]:
+                        if part in EMULATOR_MAP:
+                            system = part
+                            break
+                title = rom.stem.strip()
+                slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
+                item_id = (
+                    f"x360-{slug}" if system == "Xbox 360"
+                    else f"emu-{system.lower()}-{slug}" if system
+                    else f"emu-other-{slug}"
+                )
+                item = {
+                    "id": item_id, "kind": "game", "title": title,
+                    "category": system or "Emulation", "system": system,
+                    "rom_path": str(rom),
+                }
+                targets[item_id] = item
+        else:
+            container = root / "Library" if category == "Amazon" and (root / "Library").is_dir() else root
+            for folder in sorted(container.iterdir()):
+                if not folder.is_dir() or ignored_path(folder, root):
+                    continue
+                title = folder.name.replace(" Offline Installer", "").strip()
+                if not title:
+                    continue
+                slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
+                prefix = "amz" if category == "Amazon" else "gog"
+                item_id = f"{prefix}-{slug}"
+                targets[item_id] = {
+                    "id": item_id, "kind": "game", "title": title,
+                    "category": category, "folder_path": str(folder),
+                }
+    return sorted(targets.values(), key=lambda item: (item["category"], item["title"].casefold()))
+
+
+def tmdb_scan_movies_and_tv_targets():
+    """Scan only Entertainment/Movies and Entertainment/TV Shows."""
+    targets = []
+    movies_root = HDD_MEDIA / "Movies"
+    if movies_root.is_dir():
+        for language in sorted(movies_root.iterdir()):
+            if not language.is_dir() or is_ignored_folder(language):
+                continue
+            for movie_dir in sorted(language.iterdir()):
+                if not movie_dir.is_dir() or is_ignored_folder(movie_dir):
+                    continue
+                if not any(
+                    f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS
+                    for f in movie_dir.rglob("*")
+                    if not any(p.startswith("_") or p.startswith(".") for p in f.relative_to(movie_dir).parts)
+                ):
+                    continue
+                slug = re.sub(r"[^a-z0-9]+", "-", movie_dir.name.lower()).strip("-") or "movie"
+                targets.append({
+                    "id": f"mov-{slug}", "kind": "media", "media_type": "MOVIES",
+                    "category": language.name, "title": movie_dir.name,
+                    "folder_path": str(movie_dir),
+                })
+
+    tv_root = HDD_MEDIA / "TV Shows"
+    if tv_root.is_dir():
+        for show_dir in sorted(tv_root.iterdir()):
+            if not show_dir.is_dir() or is_ignored_folder(show_dir):
+                continue
+            has_video = any(
+                f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS
+                for f in show_dir.rglob("*")
+                if not any(p.startswith("_") or p.startswith(".") for p in f.relative_to(show_dir).parts)
+            )
+            if not has_video:
+                continue
+            show_identity = hashlib.sha256(
+                tmdb_normalize_title(show_dir.name).encode("utf-8")
+            ).hexdigest()[:20]
+            targets.append({
+                "id": f"tv-show-{show_identity}", "kind": "media", "media_type": "TV",
+                "category": "TV Show", "title": show_dir.name,
+                "tv_show_title": show_dir.name, "folder_path": str(show_dir),
+            })
+    return targets
 
 
 def tgdb_approved_record(item: dict):
@@ -1565,6 +2085,11 @@ def tmdb_fetch_or_stage(item: dict, dest_path: Path) -> str:
         candidate_title = str(
             result.get("title") or result.get("name") or search_title
         ).strip()
+        release_date = str(
+            result.get("release_date") or result.get("first_air_date") or ""
+        )
+        if not tmdb_title_is_relevant(gamevault_title, candidate_title, release_date):
+            continue
 
         downloaded_path = tmdb_download_candidate(
             tmdb_type,
@@ -1593,9 +2118,7 @@ def tmdb_fetch_or_stage(item: dict, dest_path: Path) -> str:
             "SearchTitle": search_title,
             "TMDB_ID": tmdb_id,
             "CandidateTitle": candidate_title,
-            "ReleaseDate": str(
-                result.get("release_date") or result.get("first_air_date") or ""
-            ),
+            "ReleaseDate": release_date,
             "PosterPath": poster_path,
             "LocalImage": local_image,
             "SelectionStatus": "PENDING",
@@ -1615,93 +2138,15 @@ def tmdb_fetch_or_stage(item: dict, dest_path: Path) -> str:
 
 
 def fetch_online_cover(item: dict, dest_path: Path) -> bool:
-    """Downloads vertical cover art for Games, ROMs, Movies, and TV Shows (Music uses embedded tags)."""
+    """Restore only a previously user-selected image; never perform a new search here."""
     if item.get("media_type") == "MUSIC":
         return False
-
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GameVault/2.1"}
-    raw_title = (
-        tmdb_tv_search_title(item)
-        if item.get("media_type") == "TV"
-        else item["title"]
-    )
-
-    if fetch_thegamesdb_approved_cover(item, dest_path):
-        return True
-
-    # TMDB is primary for Movies and TV. Only a successful empty search
-    # may proceed to the existing iTunes/Wikipedia fallback providers.
+    if item.get("kind") == "game":
+        return fetch_thegamesdb_approved_cover(item, dest_path)
     if item.get("media_type") in ("MOVIES", "TV"):
-        tmdb_result = tmdb_fetch_or_stage(item, dest_path)
-        if tmdb_result == "APPROVED":
-            return True
-        if tmdb_result != "EMPTY":
-            return False
-
-    # 1. Console ROMs -> Libretro Thumbnails
-    sys_name = item.get("system")
-    if sys_name in EMULATOR_MAP:
-        libretro_sys = EMULATOR_MAP[sys_name]["libretro"]
-        clean_rom = re.sub(r'[&*/:`<>?\\|"]', "_", raw_title)
-        for candidate in [clean_rom, f"{clean_search_title(raw_title)} (USA)"]:
-            url = (
-                f"https://thumbnails.libretro.com/{urllib.parse.quote(libretro_sys)}"
-                f"/Named_Boxarts/{urllib.parse.quote(candidate)}.png"
-            )
-            try:
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    dest_path.write_bytes(resp.read())
-                if dest_path.exists() and dest_path.stat().st_size > 1500:
-                    return True
-            except Exception:
-                pass
-
-    query = clean_search_title(raw_title)
-    if not query:
-        return False
-
-    # 2. Movies -> iTunes Movie Posters
-    if item.get("media_type") == "MOVIES":
-        url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&media=movie&limit=1"
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                results = data.get("results", [])
-                if results and results[0].get("artworkUrl100"):
-                    art_url = results[0]["artworkUrl100"].replace("100x100bb", "600x600bb")
-                    req_img = urllib.request.Request(art_url, headers=headers)
-                    with urllib.request.urlopen(req_img, timeout=8) as img_resp:
-                        dest_path.write_bytes(img_resp.read())
-                    if dest_path.exists() and dest_path.stat().st_size > 1500:
-                        return True
-        except Exception:
-            pass
-
-    # 3. Wikipedia PageImages
-    suffix = " video game" if item["kind"] == "game" else (" film" if item.get("media_type") == "MOVIES" else "")
-    for search_term in [f"{query}{suffix}", query]:
-        wiki_url = (
-            "https://en.wikipedia.org/w/api.php?action=query&generator=search"
-            f"&gsrsearch={urllib.parse.quote(search_term)}&gsrlimit=2&prop=pageimages&piprop=thumbnail|original&pithumbsize=500&format=json"
-        )
-        try:
-            req = urllib.request.Request(wiki_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                pages = data.get("query", {}).get("pages", {})
-                for page in sorted(pages.values(), key=lambda p: p.get("index", 99)):
-                    img_url = page.get("thumbnail", {}).get("source") or page.get("original", {}).get("source")
-                    if img_url and not img_url.lower().endswith(".svg"):
-                        req_img = urllib.request.Request(img_url, headers=headers)
-                        with urllib.request.urlopen(req_img, timeout=8) as img_resp:
-                            dest_path.write_bytes(img_resp.read())
-                        if dest_path.exists() and dest_path.stat().st_size > 1500:
-                            return True
-        except Exception:
-            continue
-
+        status, _record = tmdb_selected_record(item)
+        if status == "SELECTED":
+            return tmdb_fetch_or_stage(item, dest_path) == "APPROVED"
     return False
 
 
@@ -1821,6 +2266,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.hitboxes = []
         self.active_sessions = set()
         self._redraw_pending = False
+        self.art_job_active = False
 
         self.build_ui()
         self.rescan_all()
@@ -1915,15 +2361,25 @@ class PortableStorefrontHub(ctk.CTk):
         bottom_tools = ctk.CTkFrame(sidebar, fg_color="transparent")
         bottom_tools.pack(side="bottom", fill="x", padx=12, pady=14)
 
-        self.art_btn = ctk.CTkButton(
+        self.art_btn_games = ctk.CTkButton(
             bottom_tools,
-            text="🎨 Fetch Game/Movie Art",
+            text="🎮 Fetch Game Artwork",
             height=34,
             fg_color="#2563eb",
             hover_color="#1d4ed8",
-            command=self.start_fetch_artwork,
+            command=self.start_fetch_game_artwork,
         )
-        self.art_btn.pack(fill="x", pady=(0, 6))
+        self.art_btn_games.pack(fill="x", pady=(0, 6))
+
+        self.art_btn_media = ctk.CTkButton(
+            bottom_tools,
+            text="🎬 Fetch Movies & TV Artwork",
+            height=34,
+            fg_color="#7c3aed",
+            hover_color="#6d28d9",
+            command=self.start_fetch_media_artwork,
+        )
+        self.art_btn_media.pack(fill="x", pady=(0, 6))
 
         if VLC_EXE.exists():
             ctk.CTkButton(
@@ -2319,170 +2775,159 @@ class PortableStorefrontHub(ctk.CTk):
 
 
     def refresh_review_artwork(self):
-        """Render pending review candidates. This method does not create or write manifests."""
+        """Read-only combined review queue for TheGamesDB and TMDB candidates."""
         for child in self.review_frame.winfo_children():
             child.destroy()
         self.review_photo_refs = []
 
         heading = ctk.CTkFrame(self.review_frame, fg_color="transparent")
         heading.pack(fill="x", padx=12, pady=(12, 8))
-
         ctk.CTkLabel(
-            heading,
-            text="Artwork Review Queue",
-            font=ctk.CTkFont(size=22, weight="bold"),
-            text_color="#ffffff",
+            heading, text="Artwork Review Queue",
+            font=ctk.CTkFont(size=22, weight="bold"), text_color="#ffffff",
         ).pack(anchor="w")
 
-        ok, records = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
-        if not ok:
+        tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        tgdb_ok, tgdb_rows = tgdb_read_review_records()
+        if not tmdb_ok or not tgdb_ok:
             ctk.CTkLabel(
                 self.review_frame,
-                text="Could not read the artwork review manifest. No changes were made.",
-                text_color="#ff7777",
-                wraplength=850,
+                text="Could not read one of the artwork review manifests. No changes were made.",
+                text_color="#ff7777", wraplength=850,
             ).pack(anchor="w", padx=14, pady=12)
             return
 
-        pending = [
-            dict(record) for record in records
-            if str(record.get("SelectionStatus", "")).strip().upper()
-               in ("", "PENDING")
-        ]
+        pending = []
+        for row in tmdb_rows:
+            if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                record = dict(row)
+                record["Provider"] = "TMDB"
+                pending.append(record)
+        for row in tgdb_rows:
+            if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                record = dict(row)
+                record["Provider"] = "TheGamesDB"
+                pending.append(record)
+
         pending.sort(key=lambda r: (
+            str(r.get("Provider", "")),
             str(r.get("MediaType", "")),
             str(r.get("GameVaultTitle", "")).casefold(),
             str(r.get("CandidateTitle", "")).casefold(),
-            str(r.get("TMDB_ID", "")),
         ))
-
         ctk.CTkLabel(
             heading,
-            text=f"{len(pending)} pending candidate(s)",
-            text_color="#a1a1aa",
-            font=ctk.CTkFont(size=13),
+            text=f"{len(pending)} pending candidate(s)  •  "
+                 f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
+                 f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}",
+            text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         ).pack(anchor="w", pady=(4, 0))
 
         if not pending:
             ctk.CTkLabel(
                 self.review_frame,
                 text="There are no pending artwork candidates to review.",
-                text_color="#b8b8c0",
-                font=ctk.CTkFont(size=15),
+                text_color="#b8b8c0", font=ctk.CTkFont(size=15),
             ).pack(anchor="w", padx=14, pady=18)
             return
 
         groups = {}
         for record in pending:
             group_key = (
+                record["Provider"],
                 str(record.get("MediaType", "")).upper(),
                 str(record.get("GameVaultItemID", "")),
             )
             groups.setdefault(group_key, []).append(record)
 
-        for (media_type, item_id), candidates in groups.items():
+        for (provider, media_type, item_id), candidates in groups.items():
             title = next(
                 (str(r.get("GameVaultTitle", "")).strip() for r in candidates
                  if str(r.get("GameVaultTitle", "")).strip()),
                 item_id or "Unknown title",
             )
-            group = ctk.CTkFrame(
-                self.review_frame,
-                fg_color="#19191f",
-                corner_radius=10,
-            )
+            group = ctk.CTkFrame(self.review_frame, fg_color="#19191f", corner_radius=10)
             group.pack(fill="x", padx=12, pady=8)
-
             ctk.CTkLabel(
                 group,
-                text=f"{title}  |  {media_type}  |  {len(candidates)} candidate(s)",
+                text=f"{title}  |  {media_type}  |  {provider}  |  {len(candidates)} candidate(s)",
                 font=ctk.CTkFont(size=16, weight="bold"),
-                text_color="#ffffff",
-                anchor="w",
+                text_color="#ffffff", anchor="w",
             ).pack(fill="x", padx=12, pady=(10, 6))
 
             for record in candidates:
                 card = ctk.CTkFrame(group, fg_color="#24242c", corner_radius=8)
                 card.pack(fill="x", padx=10, pady=6)
-
                 content = ctk.CTkFrame(card, fg_color="transparent")
                 content.pack(fill="x", padx=10, pady=10)
 
-                poster_path = tmdb_approved_candidate_path(record)
+                if provider == "TMDB":
+                    poster_path = tmdb_approved_candidate_path(record)
+                else:
+                    poster_path = tgdb_candidate_path(record)
+
                 if poster_path:
                     try:
                         poster_image = Image.open(poster_path).convert("RGB")
                         poster_image.thumbnail((150, 220))
                         poster_photo = ImageTk.PhotoImage(poster_image, master=content)
                         self.review_photo_refs.append(poster_photo)
-                        ctk.CTkLabel(
-                            content,
-                            text="",
-                            image=poster_photo,
-                        ).pack(side="left", padx=(0, 14), anchor="n")
+                        ctk.CTkLabel(content, text="", image=poster_photo).pack(
+                            side="left", padx=(0, 14), anchor="n"
+                        )
                     except Exception:
                         poster_path = None
 
                 details = ctk.CTkFrame(content, fg_color="transparent")
                 details.pack(side="left", fill="both", expand=True, anchor="n")
-
                 candidate_title = str(
-                    record.get("CandidateTitle", "")
-                    or record.get("SearchTitle", "")
-                    or record.get("GameVaultTitle", "")
-                    or "Untitled candidate"
+                    record.get("CandidateTitle") or record.get("SearchTitle")
+                    or record.get("GameVaultTitle") or "Untitled candidate"
                 ).strip()
                 release_date = str(record.get("ReleaseDate", "") or "")
                 release_year = release_date[:4] if len(release_date) >= 4 else "Unknown"
-                tmdb_id = str(record.get("TMDB_ID", "") or "Unknown")
-                poster_ref = str(record.get("PosterPath", "") or "Unknown")
 
                 ctk.CTkLabel(
-                    details,
-                    text=candidate_title,
+                    details, text=candidate_title,
                     font=ctk.CTkFont(size=15, weight="bold"),
-                    text_color="#ffffff",
-                    anchor="w",
-                    wraplength=650,
+                    text_color="#ffffff", anchor="w", wraplength=650,
                 ).pack(fill="x", anchor="w", pady=(2, 7))
 
+                if provider == "TMDB":
+                    ref_line = f"TMDB ID: {record.get('TMDB_ID', 'Unknown')}"
+                    artwork_line = f"Poster path: {record.get('PosterPath', 'Unknown')}"
+                else:
+                    ref_line = (
+                        f"TheGamesDB ID: {record.get('TheGamesDBGameID', 'Unknown')}  •  "
+                        f"Platform ID: {record.get('PlatformID', 'Unknown')}"
+                    )
+                    artwork_line = f"Artwork file: {record.get('ArtworkFile', 'Unknown')}"
+
                 for line in (
+                    f"Provider: {provider}",
                     f"GameVault title: {record.get('GameVaultTitle', '')}",
+                    f"Category / platform: {record.get('GameVaultCategory', record.get('MediaType', ''))}",
                     f"Release year: {release_year}",
-                    f"TMDB ID: {tmdb_id}",
-                    f"Poster path: {poster_ref}",
+                    ref_line,
+                    artwork_line,
                     f"Local candidate: {'Available' if poster_path else 'Missing or invalid'}",
                 ):
                     ctk.CTkLabel(
-                        details,
-                        text=line,
-                        text_color="#b8b8c0",
-                        anchor="w",
-                        wraplength=680,
+                        details, text=line, text_color="#b8b8c0",
+                        anchor="w", wraplength=680,
                     ).pack(fill="x", anchor="w", pady=2)
 
                 actions = ctk.CTkFrame(details, fg_color="transparent")
                 actions.pack(fill="x", anchor="w", pady=(10, 0))
-
-                select_button = ctk.CTkButton(
-                    actions,
-                    text="Select",
-                    width=110,
-                    state="normal" if poster_path else "disabled",
-                    fg_color="#245c42",
-                    hover_color="#307653",
-                    command=lambda r=dict(record): self._review_artwork_decision(
-                        r, "SELECTED"
-                    ),
-                )
-                select_button.pack(side="left", padx=(0, 8))
-
                 ctk.CTkButton(
-                    actions,
-                    text="Reject",
-                    width=110,
-                    fg_color="#633333",
-                    hover_color="#804444",
+                    actions, text="Select", width=110,
+                    state="normal" if poster_path else "disabled",
+                    fg_color="#245c42", hover_color="#307653",
+                    command=lambda r=dict(record): self._review_artwork_decision(r, "SELECTED"),
+                ).pack(side="left", padx=(0, 8))
+                ctk.CTkButton(
+                    actions, text="Reject", width=110,
+                    fg_color="#633333", hover_color="#804444",
                     command=lambda r=dict(record): self._prompt_reject_artwork(r),
                 ).pack(side="left")
 
@@ -2496,38 +2941,170 @@ class PortableStorefrontHub(ctk.CTk):
             return
         self._review_artwork_decision(candidate, "REJECTED", reason.strip())
 
+    def _apply_selected_artwork(self, candidate):
+        provider = str(candidate.get("Provider", "TMDB"))
+        source = (
+            tmdb_approved_candidate_path(candidate)
+            if provider == "TMDB"
+            else tgdb_candidate_path(candidate)
+        )
+        if source is None:
+            return False
+
+        if provider == "TheGamesDB":
+            item_id = str(candidate.get("GameVaultItemID", "")).strip()
+            return bool(item_id) and copy_artwork_to_cache(
+                source, HDD_ART / f"{item_id}.jpg"
+            )
+
+        media_type = str(candidate.get("MediaType", "")).strip().upper()
+        identity = str(candidate.get("GameVaultItemID", "")).strip()
+        matching_items = [
+            item for item in self.catalog
+            if item.get("media_type") == media_type
+            and tmdb_artwork_identity(item) == identity
+        ]
+        applied = False
+        for item in matching_items:
+            if copy_artwork_to_cache(source, HDD_ART / f"{item['id']}.jpg"):
+                applied = True
+                self.photo_cache = {
+                    key: value for key, value in self.photo_cache.items()
+                    if key[0] != item["id"]
+                }
+        return applied
+
     def _review_artwork_decision(self, candidate, decision, reason=""):
-        result = tmdb_set_review_decision(candidate, decision, reason)
+        provider = str(candidate.get("Provider", "TMDB"))
+        result = (
+            tmdb_set_review_decision(candidate, decision, reason)
+            if provider == "TMDB"
+            else tgdb_set_review_decision(candidate, decision, reason)
+        )
         if result != "OK":
             messagebox.showerror(
                 "Artwork Review",
                 f"The review decision was not saved.\n\nResult: {result}",
             )
             return
+        if decision == "SELECTED":
+            if not self._apply_selected_artwork(candidate):
+                messagebox.showwarning(
+                    "Artwork Review",
+                    "The selection was saved, but the image could not be copied into the artwork cache. "
+                    "The selected candidate remains available for recovery.",
+                )
         self.refresh_review_artwork()
+        self.schedule_redraw()
 
-    def start_fetch_artwork(self):
-        self.art_btn.configure(state="disabled", text="⏳ Fetching Art...")
-        threading.Thread(target=self._fetch_artwork_worker, daemon=True).start()
+    def _set_artwork_job_buttons(self, active, provider=""):
+        self.art_job_active = bool(active)
+        if active:
+            self.art_btn_games.configure(
+                state="disabled",
+                text="⏳ Fetching Games..." if provider == "TheGamesDB" else "🎮 Fetch Game Artwork",
+            )
+            self.art_btn_media.configure(
+                state="disabled",
+                text="⏳ Fetch Movies & TV..." if provider == "TMDB" else "🎬 Fetch Movies & TV Artwork",
+            )
+        else:
+            self.art_btn_games.configure(state="normal", text="🎮 Fetch Game Artwork")
+            self.art_btn_media.configure(state="normal", text="🎬 Fetch Movies & TV Artwork")
 
-    def _fetch_artwork_worker(self):
-        targets = [i for i in self.catalog if i.get("media_type") != "MUSIC"]
-        fetched = 0
-        total = len(targets)
-        for idx, item in enumerate(targets, 1):
-            art_file = HDD_ART / f"{item['id']}.jpg"
-            if tgdb_valid_image(art_file):
-                continue
-            self.set_status(f"Fetching cover art ({idx}/{total}): {item['title']}...")
-            if fetch_online_cover(item, art_file):
-                fetched += 1
-                self.photo_cache = {k: v for k, v in self.photo_cache.items() if k[0] != item["id"]}
-                if fetched % 3 == 0:
-                    self.after(0, self.schedule_redraw)
+    def start_fetch_game_artwork(self):
+        if self.art_job_active:
+            return
+        self._set_artwork_job_buttons(True, "TheGamesDB")
+        threading.Thread(target=self._fetch_game_artwork_worker, daemon=True).start()
 
-        self.set_status(f"Cover art update finished — downloaded {fetched} new poster(s) to {HDD_ART}")
-        self.after(0, lambda: self.art_btn.configure(state="normal", text="🎨 Fetch Game/Movie Art"))
-        self.after(0, self.schedule_redraw)
+    def _fetch_game_artwork_worker(self):
+        scanned = matched = staged = no_results = download_errors = api_errors = 0
+        try:
+            targets = tgdb_scan_allowed_game_targets()
+            scanned = len(targets)
+            for index, item in enumerate(targets, 1):
+                self.after(0, lambda i=index, n=scanned, title=item["title"]:
+                    self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
+                status, found, saved, failed = tgdb_search_and_stage(item)
+                matched += found
+                staged += saved
+                download_errors += failed
+                if status == "EMPTY":
+                    no_results += 1
+                elif status not in ("CANDIDATES",):
+                    api_errors += 1
+                self.set_status(
+                    f"TheGamesDB • {index}/{scanned}: {item['title']} • "
+                    f"{saved} candidate image(s) staged"
+                )
+            self.set_status(
+                f"Game artwork scan complete — scanned {scanned}, matched {matched}, "
+                f"staged {staged}, no results {no_results}, download errors {download_errors}, "
+                f"API/manifest errors {api_errors}. Review candidates before selecting."
+            )
+        except Exception as exc:
+            self.set_status(f"Game artwork fetch stopped: {exc}")
+        finally:
+            self.after(0, lambda: self._set_artwork_job_buttons(False))
+            self.after(0, self.refresh_review_artwork)
+            self.after(0, self.schedule_redraw)
+
+    def start_fetch_media_artwork(self):
+        if self.art_job_active:
+            return
+        self._set_artwork_job_buttons(True, "TMDB")
+        threading.Thread(target=self._fetch_media_artwork_worker, daemon=True).start()
+
+    def _fetch_media_artwork_worker(self):
+        scanned = matched = staged = no_results = download_errors = api_errors = 0
+        try:
+            targets = tmdb_scan_movies_and_tv_targets()
+            scanned = len(targets)
+            for index, item in enumerate(targets, 1):
+                self.after(0, lambda i=index, n=scanned, title=item["title"]:
+                    self.art_btn_media.configure(text=f"⏳ Media {i}/{n}"))
+                before_ok, before_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+                status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
+                if status == "CANDIDATES":
+                    after_ok, after_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+                    identity = tmdb_artwork_identity(item)
+                    rows = [
+                        row for row in (after_rows if after_ok else [])
+                        if str(row.get("GameVaultItemID", "")) == identity
+                        and str(row.get("MediaType", "")).upper() == item["media_type"]
+                        and str(row.get("SelectionStatus", "")).upper() in ("", "PENDING")
+                    ]
+                    matched += len(rows)
+                    for row in rows:
+                        image_path = tmdb_approved_candidate_path(row)
+                        if image_path:
+                            staged += 1
+                        else:
+                            download_errors += 1
+                elif status == "APPROVED":
+                    matched += 1
+                    staged += 1
+                elif status == "EMPTY":
+                    no_results += 1
+                elif status.startswith("APPROVED_"):
+                    api_errors += 1
+                else:
+                    api_errors += 1
+                self.set_status(
+                    f"TMDB • {index}/{scanned}: {item['title']} • status {status}"
+                )
+            self.set_status(
+                f"Movies & TV artwork scan complete — scanned {scanned}, matched {matched}, "
+                f"staged {staged}, no results {no_results}, download errors {download_errors}, "
+                f"API/manifest errors {api_errors}. Review candidates before selecting."
+            )
+        except Exception as exc:
+            self.set_status(f"Movies & TV artwork fetch stopped: {exc}")
+        finally:
+            self.after(0, lambda: self._set_artwork_job_buttons(False))
+            self.after(0, self.refresh_review_artwork)
+            self.after(0, self.schedule_redraw)
 
     def build_full_catalog(self) -> list[dict]:
         items = []
