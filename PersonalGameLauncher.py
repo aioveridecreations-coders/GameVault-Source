@@ -414,21 +414,22 @@ def tmdb_tv_search_title(item: dict) -> str:
 
 def tmdb_title_is_relevant(search_title: str, candidate_title: str,
                            release_date: str = "") -> bool:
+    """
+    Conservative poster matching: normalized titles must be identical.
+    Fuzzy/sub-string matches are deliberately disabled because they can admit
+    documentaries, making-of features, sequels, and similarly named works.
+    """
     wanted = tmdb_normalize_title(search_title)
     found = tmdb_normalize_title(candidate_title)
-    if not wanted or not found:
+    if not wanted or not found or wanted != found:
         return False
+
     expected_year = tmdb_extract_year(search_title)
     actual_year = tmdb_extract_year(release_date)
-    if expected_year and actual_year and abs(expected_year - actual_year) > 2:
+    # When both years are known, allow at most a one-year metadata discrepancy.
+    if expected_year and actual_year and abs(expected_year - actual_year) > 1:
         return False
-    if wanted == found:
-        return True
-    wanted_tokens = set(wanted.split())
-    found_tokens = set(found.split())
-    overlap = len(wanted_tokens & found_tokens) / max(1, len(wanted_tokens | found_tokens))
-    ratio = difflib.SequenceMatcher(None, wanted, found).ratio()
-    return ratio >= 0.78 and overlap >= 0.75
+    return True
 
 
 def tmdb_cache_identity(media_type: str, title: str, year=None) -> str:
@@ -3225,48 +3226,109 @@ class PortableStorefrontHub(ctk.CTk):
         threading.Thread(target=self._fetch_media_artwork_worker, daemon=True).start()
 
     def _fetch_media_artwork_worker(self):
-        scanned = matched = staged = no_results = download_errors = api_errors = 0
+        scanned = matched = staged = no_results = download_errors = 0
+        api_errors = approval_errors = manifest_errors = other_errors = 0
+        status_counts = {}
+        error_details = []
         try:
             targets = tmdb_scan_movies_and_tv_targets()
             scanned = len(targets)
             for index, item in enumerate(targets, 1):
                 self.after(0, lambda i=index, n=scanned, title=item["title"]:
                     self.art_btn_media.configure(text=f"⏳ Media {i}/{n}"))
-                before_ok, before_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
                 status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
+                status_counts[status] = status_counts.get(status, 0) + 1
+
                 if status == "CANDIDATES":
                     after_ok, after_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
-                    identity = tmdb_artwork_identity(item)
-                    rows = [
-                        row for row in (after_rows if after_ok else [])
-                        if str(row.get("GameVaultItemID", "")) == identity
-                        and str(row.get("MediaType", "")).upper() == item["media_type"]
-                        and str(row.get("SelectionStatus", "")).upper() in ("", "PENDING")
-                    ]
-                    if rows:
-                        matched += 1
-                    for row in rows:
-                        image_path = tmdb_approved_candidate_path(row)
-                        if image_path:
-                            staged += 1
-                        else:
-                            download_errors += 1
+                    if not after_ok:
+                        manifest_errors += 1
+                        error_details.append({
+                            "title": item.get("title", ""),
+                            "media_type": item.get("media_type", ""),
+                            "status": "MANIFEST_READ_ERROR",
+                            "detail": "Could not read the TMDB candidate manifest after staging."
+                        })
+                    else:
+                        identity = tmdb_artwork_identity(item)
+                        rows = [
+                            row for row in after_rows
+                            if str(row.get("GameVaultItemID", "")) == identity
+                            and str(row.get("MediaType", "")).upper() == item["media_type"]
+                            and str(row.get("SelectionStatus", "")).upper() in ("", "PENDING")
+                        ]
+                        if rows:
+                            matched += 1
+                        for row in rows:
+                            image_path = tmdb_approved_candidate_path(row)
+                            if image_path:
+                                staged += 1
+                            else:
+                                download_errors += 1
+                                error_details.append({
+                                    "title": item.get("title", ""),
+                                    "media_type": item.get("media_type", ""),
+                                    "status": "STAGED_IMAGE_MISSING",
+                                    "detail": str(row.get("CandidateTitle", ""))
+                                })
                 elif status == "APPROVED":
                     matched += 1
                     staged += 1
                 elif status == "EMPTY":
                     no_results += 1
                 elif status.startswith("APPROVED_"):
-                    api_errors += 1
+                    approval_errors += 1
+                    error_details.append({
+                        "title": item.get("title", ""),
+                        "media_type": item.get("media_type", ""),
+                        "status": status,
+                        "detail": "Previously selected artwork could not be restored or its approval state needs attention."
+                    })
+                elif status == "MANIFEST_ERROR":
+                    manifest_errors += 1
+                    error_details.append({
+                        "title": item.get("title", ""),
+                        "media_type": item.get("media_type", ""),
+                        "status": status,
+                        "detail": "TMDB candidate manifest could not be safely updated."
+                    })
                 else:
                     api_errors += 1
+                    error_details.append({
+                        "title": item.get("title", ""),
+                        "media_type": item.get("media_type", ""),
+                        "status": status,
+                        "detail": "TMDB search/API or input status; see status code."
+                    })
                 self.set_status(
                     f"TMDB • {index}/{scanned}: {item['title']} • status {status}"
                 )
+
+            report = {
+                "provider": "TMDB",
+                "scanned": scanned,
+                "matched": matched,
+                "staged": staged,
+                "no_results": no_results,
+                "download_errors": download_errors,
+                "api_errors": api_errors,
+                "approval_errors": approval_errors,
+                "manifest_errors": manifest_errors,
+                "other_errors": other_errors,
+                "status_counts": status_counts,
+                "errors": error_details,
+                "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            report_path = TMDB_METADATA_DIR / "Last-Artwork-Fetch-Report.json"
+            report_saved = tmdb_write_json_atomic(report_path, report)
+            error_summary = (
+                f"API/search errors {api_errors}, approval errors {approval_errors}, "
+                f"manifest errors {manifest_errors}, download errors {download_errors}"
+            )
             self.set_status(
                 f"Movies & TV artwork scan complete — scanned {scanned}, matched {matched}, "
-                f"staged {staged}, no results {no_results}, download errors {download_errors}, "
-                f"API/manifest errors {api_errors}. Review candidates before selecting."
+                f"staged {staged}, no results {no_results}; {error_summary}. "
+                f"Diagnostic report {'saved' if report_saved else 'FAILED'}: {report_path}"
             )
         except Exception as exc:
             self.set_status(f"Movies & TV artwork fetch stopped: {exc}")
