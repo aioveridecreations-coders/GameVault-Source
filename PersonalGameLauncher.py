@@ -935,7 +935,7 @@ def tgdb_write_csv_atomic(path: Path, records, fieldnames) -> bool:
             temp_path = Path(stream.name)
             writer = csv.DictWriter(
                 stream, fieldnames=list(fieldnames),
-                extrasaction="ignore", lineterminator="\\r\\n"
+                extrasaction="ignore", lineterminator="\r\n"
             )
             writer.writeheader()
             for row in records:
