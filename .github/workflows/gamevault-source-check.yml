@@ -19,5 +19,7 @@ jobs:
           python-version: "3.10"
       - name: Compile launcher source
         run: python -m py_compile PersonalGameLauncher.py
+      - name: Run TMDB revalidation regression tests
+        run: python -m unittest discover -s tests -v
 
 # Re-run source syntax validation after the latest launcher update.
