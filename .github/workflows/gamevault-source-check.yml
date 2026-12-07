@@ -1,6 +1,9 @@
 name: GameVault source syntax check
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - artwork-review-fix-20261208
