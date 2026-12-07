@@ -431,6 +431,57 @@ def tmdb_title_is_relevant(search_title: str, candidate_title: str,
         return False
     return True
 
+def tmdb_candidate_rejection_reason(search_title: str, candidate_title: str,
+                                    release_date: str = "") -> str:
+    """Explain why a pending TMDB candidate fails the active title/year rules."""
+    if tmdb_title_is_relevant(search_title, candidate_title, release_date):
+        return ""
+
+    wanted = tmdb_normalize_title(search_title)
+    found = tmdb_normalize_title(candidate_title)
+    if not wanted or not found or wanted != found:
+        return "Title mismatch: candidate title is not an exact normalized title match."
+
+    expected_year = tmdb_extract_year(search_title)
+    actual_year = tmdb_extract_year(release_date)
+    if expected_year and actual_year and abs(expected_year - actual_year) > 1:
+        return (
+            f"Year mismatch: requested year {expected_year}, "
+            f"candidate release year {actual_year}."
+        )
+
+    return "Does not satisfy the current TMDB matching rules."
+
+
+def tmdb_pending_revalidation_plan(records):
+    """Return proposed rejections for pending TMDB rows without modifying them."""
+    plan = []
+    for index, record in enumerate(records):
+        status = str(record.get("SelectionStatus", "")).strip().upper()
+        if status not in ("", "PENDING"):
+            continue
+
+        search_title = (
+            str(record.get("SearchTitle", "") or "").strip()
+            or str(record.get("GameVaultTitle", "") or "").strip()
+        )
+        candidate_title = (
+            str(record.get("CandidateTitle", "") or "").strip()
+            or str(record.get("GameVaultTitle", "") or "").strip()
+        )
+        release_date = str(record.get("ReleaseDate", "") or "").strip()
+        reason = tmdb_candidate_rejection_reason(
+            search_title, candidate_title, release_date
+        )
+        if reason:
+            plan.append({
+                "index": index,
+                "title": str(record.get("GameVaultTitle", "") or search_title),
+                "candidate_title": candidate_title,
+                "reason": reason,
+            })
+    return plan
+
 
 def tmdb_cache_identity(media_type: str, title: str, year=None) -> str:
     identity = "|".join((
@@ -2942,6 +2993,15 @@ class PortableStorefrontHub(ctk.CTk):
             hover_color="#995d2d",
             command=self._archive_and_clear_review_queue,
         ).pack(side="right")
+        ctk.CTkButton(
+            heading,
+            text="Revalidate TMDB Pending",
+            width=190,
+            height=30,
+            fg_color="#66521f",
+            hover_color="#806828",
+            command=self._revalidate_tmdb_pending_candidates,
+        ).pack(side="right", padx=(0, 8))
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
@@ -3086,6 +3146,127 @@ class PortableStorefrontHub(ctk.CTk):
                     fg_color="#633333", hover_color="#804444",
                     command=lambda r=dict(record): self._prompt_reject_artwork(r),
                 ).pack(side="left")
+
+    def _revalidate_tmdb_pending_candidates(self):
+        """Preview and explicitly confirm rejections for invalid pending TMDB rows."""
+        if self.art_job_active:
+            messagebox.showwarning(
+                "Artwork fetch is running",
+                "Wait for the current artwork fetch to finish before revalidating pending TMDB candidates.",
+            )
+            return
+
+        read_ok, rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        if not read_ok:
+            messagebox.showerror(
+                "TMDB Revalidation",
+                "The TMDB review manifest could not be read. No changes were made.",
+            )
+            return
+
+        plan = tmdb_pending_revalidation_plan(rows)
+        if not plan:
+            messagebox.showinfo(
+                "TMDB Revalidation",
+                "No pending TMDB candidates failed the current title/year matching rules. "
+                "The manifest was not changed.",
+            )
+            return
+
+        preview_lines = [
+            f"• {entry['title']} → {entry['candidate_title']}: {entry['reason']}"
+            for entry in plan[:8]
+        ]
+        if len(plan) > 8:
+            preview_lines.append(f"• ...and {len(plan) - 8} more candidate(s)")
+
+        prompt = (
+            f"Found {len(plan)} pending TMDB candidate(s) that fail the current matching rules.\n\n"
+            + "\n".join(preview_lines)
+            + "\n\nIf you continue, only these pending rows will be marked REJECTED "
+              "with the reason shown. Existing SELECTED/REJECTED rows, all other manifest "
+              "fields, candidate image files, approval records, and artwork cache will remain untouched.\n\n"
+              "Apply these rejections?"
+        )
+        if not messagebox.askyesno(
+            "Review TMDB revalidation results",
+            prompt,
+            icon="warning",
+        ):
+            return
+
+        original_bytes = (
+            TMDB_REVIEW_MANIFEST_FILE.read_bytes()
+            if TMDB_REVIEW_MANIFEST_FILE.is_file()
+            else None
+        )
+        updated_rows = [dict(row) for row in rows]
+        changed = {}
+        for entry in plan:
+            index = entry["index"]
+            updated_rows[index]["SelectionStatus"] = "REJECTED"
+            updated_rows[index]["ReviewReason"] = entry["reason"]
+            changed[index] = entry["reason"]
+
+        if not tmdb_write_csv_atomic(
+            TMDB_REVIEW_MANIFEST_FILE,
+            updated_rows,
+            TMDB_MANIFEST_FIELDS,
+        ):
+            messagebox.showerror(
+                "TMDB Revalidation",
+                "The updated TMDB manifest could not be saved. No candidate images were changed.",
+            )
+            return
+
+        verify_ok, verified_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        verified = verify_ok and len(verified_rows) == len(rows)
+        if verified:
+            for index, before in enumerate(rows):
+                after = verified_rows[index]
+                if index in changed:
+                    if (
+                        str(after.get("SelectionStatus", "")).strip().upper() != "REJECTED"
+                        or str(after.get("ReviewReason", "")) != changed[index]
+                    ):
+                        verified = False
+                        break
+                elif (
+                    str(after.get("SelectionStatus", "")) != str(before.get("SelectionStatus", ""))
+                    or str(after.get("ReviewReason", "")) != str(before.get("ReviewReason", ""))
+                ):
+                    verified = False
+                    break
+
+        if not verified:
+            restored = _tmdb_restore_manifest(
+                TMDB_REVIEW_MANIFEST_FILE, original_bytes
+            )
+            messagebox.showerror(
+                "TMDB Revalidation",
+                "Manifest verification failed after saving. "
+                + (
+                    "The original manifest was restored."
+                    if restored
+                    else "Automatic restoration also failed; preserve the current manifest and inspect it before proceeding."
+                )
+                + " No image files or approval records were touched.",
+            )
+            return
+
+        self.refresh_review_artwork()
+        self.set_status(
+            f"TMDB pending revalidation complete — {len(plan)} invalid candidate(s) marked REJECTED. "
+            "Candidate images and approval records were preserved."
+        )
+        messagebox.showinfo(
+            "TMDB Revalidation Complete",
+            f"Successfully revalidated the pending TMDB queue.\n\n"
+            f"Marked REJECTED: {len(plan)}\n"
+            "Selected/rejected records already present: unchanged\n"
+            "Candidate images: preserved\n"
+            "Approval manifest and artwork cache: untouched",
+        )
 
     def _prompt_reject_artwork(self, candidate):
         dialog = ctk.CTkInputDialog(
