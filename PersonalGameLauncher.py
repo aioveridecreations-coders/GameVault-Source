@@ -7,6 +7,7 @@ import json
 import csv
 import math
 import hashlib
+import unicodedata
 import difflib
 import random
 import tempfile
@@ -389,7 +390,13 @@ def tmdb_normalize_title(value: str) -> str:
     value = re.sub(r"(?i)\s+Season\s+\d+\s*$", " ", value)
     value = re.sub(r"(?i)\s+S\d{1,2}\s*$", " ", value)
     value = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", value)
-    value = value.casefold()
+    # Treat accented and unaccented spellings as equivalent (e.g. à -> a).
+    # NFKD separates combining marks; remove those marks before ASCII matching.
+    value = unicodedata.normalize("NFKD", value.casefold())
+    value = "".join(
+        char for char in value
+        if not unicodedata.combining(char)
+    )
     value = re.sub(r"[^a-z0-9]+", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
