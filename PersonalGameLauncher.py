@@ -2924,7 +2924,10 @@ class PortableStorefrontHub(ctk.CTk):
         self.populate_quick_launch()
         games_cnt = sum(1 for i in self.catalog if i["kind"] == "game")
         songs_cnt = sum(1 for i in self.catalog if i.get("media_type") == "MUSIC")
-        self.set_status(f"Loaded {games_cnt} games & {songs_cnt} music tracks from {HDD_ROOT}")
+        self.set_status(
+            f"Library loaded: {games_cnt} games • {songs_cnt} music tracks from {HDD_ROOT} "
+            "(music artwork is embedded in tags; music is never scanned or fetched for artwork)"
+        )
         self.apply_filter_and_draw()
 
     def populate_quick_launch(self):
@@ -3371,6 +3374,9 @@ class PortableStorefrontHub(ctk.CTk):
         if self.art_job_active:
             return
         self._set_artwork_job_buttons(True, "TheGamesDB")
+        self.set_status(
+            "Starting TheGamesDB game-artwork scan • Games folders only • Music is excluded"
+        )
         threading.Thread(target=self._fetch_game_artwork_worker, daemon=True).start()
 
     def _fetch_game_artwork_worker(self):
@@ -3422,6 +3428,9 @@ class PortableStorefrontHub(ctk.CTk):
         if self.art_job_active:
             return
         self._set_artwork_job_buttons(True, "TMDB")
+        self.set_status(
+            "Starting TMDB media-artwork scan • Movies and TV Shows only • Music is excluded"
+        )
         threading.Thread(target=self._fetch_media_artwork_worker, daemon=True).start()
 
     def _fetch_media_artwork_worker(self):
