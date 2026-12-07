@@ -1567,6 +1567,24 @@ def tgdb_scan_allowed_game_targets():
     return sorted(targets.values(), key=lambda item: (item["category"], item["title"].casefold()))
 
 
+def tgdb_game_target_breakdown(targets):
+    """Count scan targets by storefront and individual emulation system."""
+    counts = {}
+    for item in targets:
+        category = str(item.get("category", "") or "").strip()
+        system = str(item.get("system", "") or "").strip()
+        if system.casefold() == "xbox 360" or category.casefold() == "xbox 360":
+            label = "Xbox 360"
+        elif system:
+            label = f"Emulation — {system}"
+        elif category.casefold() == "emulation":
+            label = "Emulation — Unclassified"
+        else:
+            label = category or "Other"
+        counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items(), key=lambda pair: pair[0].casefold()))
+
+
 
 def artwork_provider_config(provider):
     configs = {
@@ -4201,6 +4219,7 @@ class PortableStorefrontHub(ctk.CTk):
         try:
             targets = tgdb_scan_allowed_game_targets()
             scanned = len(targets)
+            target_breakdown = tgdb_game_target_breakdown(targets)
             for index, item in enumerate(targets, 1):
                 self.after(0, lambda i=index, n=scanned:
                     self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
@@ -4246,13 +4265,33 @@ class PortableStorefrontHub(ctk.CTk):
                     f"{provider} • {index}/{scanned}: {item['title']} • "
                     f"{saved} candidate image(s) staged"
                 )
-            self.set_status(
-                f"Game artwork scan complete — scanned {scanned}, matched {matched}, "
-                f"staged {staged}, no results {no_results}, download errors {download_errors}, "
-                f"provider/API/manifest errors {api_errors}. "
-                f"Sources: TheGamesDB {provider_counts['TheGamesDB']}, "
-                f"Libretro {provider_counts['Libretro']}, x360db {provider_counts['x360db']}. "
+            breakdown_text = "\\n".join(
+                f"  {label}: {count}" for label, count in target_breakdown.items()
+            ) or "  No game targets found"
+            summary_text = (
+                f"Scan targets: {scanned}\\n\\n"
+                f"By library / system:\\n{breakdown_text}\\n\\n"
+                f"Artwork results:\\n"
+                f"  Matched: {matched}\\n"
+                f"  Candidate images staged: {staged}\\n"
+                f"  No results: {no_results}\\n"
+                f"  Download errors: {download_errors}\\n"
+                f"  Provider / API / manifest errors: {api_errors}\\n\\n"
+                f"Provider workload:\\n"
+                f"  TheGamesDB: {provider_counts['TheGamesDB']}\\n"
+                f"  Libretro: {provider_counts['Libretro']}\\n"
+                f"  x360db: {provider_counts['x360db']}\\n\\n"
                 "Review candidates before selecting."
+            )
+            self.set_status(
+                f"Game artwork scan complete — {scanned} targets, "
+                f"{matched} matched, {staged} staged. See scan breakdown."
+            )
+            self.after(
+                0,
+                lambda summary=summary_text: messagebox.showinfo(
+                    "Game Artwork Scan Summary", summary
+                ),
             )
         except Exception as exc:
             self.set_status(f"Game artwork fetch stopped: {exc}")
