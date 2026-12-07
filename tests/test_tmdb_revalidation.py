@@ -1,4 +1,7 @@
 import ast
+import csv
+import os
+import tempfile
 import re
 import unicodedata
 import unittest
@@ -150,3 +153,108 @@ class TMDBPendingRevalidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+TGDB_SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
+TGDB_FUNCTIONS = {
+    "tgdb_read_review_records",
+    "tgdb_write_csv_atomic",
+    "tgdb_candidate_key",
+    "tgdb_candidate_path",
+    "tgdb_merge_review_records",
+}
+TGDB_FIELDS = (
+    "GameVaultItemID", "MediaType", "GameVaultTitle", "GameVaultCategory",
+    "SearchTitle", "PlatformID", "TheGamesDBGameID", "CandidateTitle",
+    "ReleaseDate", "ArtworkFile", "CandidateImage", "SelectionStatus",
+    "ReviewReason",
+)
+
+
+def load_tgdb_helpers():
+    tree = ast.parse(TGDB_SOURCE.read_text(encoding="utf-8"))
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in TGDB_FUNCTIONS
+    ]
+    found = {node.name for node in nodes}
+    if found != TGDB_FUNCTIONS:
+        raise AssertionError(f"Missing TheGamesDB helpers: {sorted(TGDB_FUNCTIONS - found)}")
+
+    namespace = {
+        "Path": Path,
+        "csv": csv,
+        "os": os,
+        "tempfile": tempfile,
+        "TGDB_REVIEW_FIELDS": TGDB_FIELDS,
+        "TGDB_REVIEW_MANIFEST_FILE": None,
+        "TGDB_CANDIDATE_DIR": None,
+        "tgdb_valid_image": lambda path: Path(path).is_file(),
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(TGDB_SOURCE), "exec"), namespace)
+    return namespace
+
+
+class TheGamesDBCSVManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.manifest = self.root / "TheGamesDB-Artwork-Candidates.csv"
+        self.candidate_dir = self.root / "Candidates"
+        self.candidate_dir.mkdir()
+        (self.candidate_dir / "candidate.jpg").write_bytes(b"test image placeholder")
+        self.helpers = load_tgdb_helpers()
+        self.helpers["TGDB_REVIEW_MANIFEST_FILE"] = self.manifest
+        self.helpers["TGDB_CANDIDATE_DIR"] = self.candidate_dir
+        self.record = {
+            "GameVaultItemID": "x360-the-simpsons-game",
+            "MediaType": "GAMES",
+            "GameVaultTitle": "The Simpsons Game",
+            "GameVaultCategory": "Xbox 360",
+            "SearchTitle": "The Simpsons Game",
+            "PlatformID": "15",
+            "TheGamesDBGameID": "10925",
+            "CandidateTitle": "The Simpsons Game",
+            "ReleaseDate": "2007-10-30",
+            "ArtworkFile": "boxart/front/10925-1.jpg",
+            "CandidateImage": "candidate.jpg",
+            "SelectionStatus": "PENDING",
+            "ReviewReason": "",
+        }
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_writer_uses_real_crlf_record_separators(self):
+        self.assertTrue(self.helpers["tgdb_write_csv_atomic"](
+            self.manifest, [self.record], TGDB_FIELDS
+        ))
+        raw = self.manifest.read_bytes()
+        self.assertIn(b"\\r\\n", raw.replace(b"\\r\\n", b""))
+        self.assertNotIn(b"\\\\r\\\\n", raw)
+        rows = list(csv.DictReader(self.manifest.open(
+            "r", encoding="utf-8-sig", newline=""
+        )))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["GameVaultTitle"], "The Simpsons Game")
+        self.assertEqual(len(rows[0]), len(TGDB_FIELDS))
+
+    def test_merge_and_read_round_trip_preserves_existing_decision(self):
+        selected = dict(self.record, SelectionStatus="SELECTED")
+        self.assertTrue(self.helpers["tgdb_merge_review_records"]([selected]))
+
+        updated_candidate = dict(
+            self.record,
+            CandidateTitle="The Simpsons Game (Updated Metadata)",
+            SelectionStatus="PENDING",
+        )
+        self.assertTrue(self.helpers["tgdb_merge_review_records"]([updated_candidate]))
+
+        ok, rows = self.helpers["tgdb_read_review_records"]()
+        self.assertTrue(ok)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["SelectionStatus"], "SELECTED")
+        self.assertEqual(
+            rows[0]["CandidateTitle"], "The Simpsons Game (Updated Metadata)"
+        )
