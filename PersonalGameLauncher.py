@@ -1838,8 +1838,8 @@ def libretro_direct_candidate_entries(item, repo):
     safe_name = re.sub(r"[&*/:<>?\\|]", "_", title).strip()
     if not safe_name:
         return []
-    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe=" -")
-    filename = urllib.parse.quote(safe_name + ".png", safe="()'!._- ")
+    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe="-")
+    filename = urllib.parse.quote(safe_name + ".png", safe="()'!._-")
     return [{
         "name": safe_name + ".png",
         "type": "file",
