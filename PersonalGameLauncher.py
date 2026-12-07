@@ -1824,8 +1824,33 @@ def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
     return payload
 
 
+def libretro_cdn_folder(repo):
+    """Convert the Libretro repository name to its public thumbnail playlist folder."""
+    return str(repo or "").replace("_", " - ")
+
+
+def libretro_direct_candidate_entries(item, repo):
+    """Build exact-name thumbnail CDN URLs without using GitHub's rate-limited API."""
+    title = str(item.get("title", "")).strip()
+    if not title:
+        return []
+    safe_name = re.sub(r"[&*/:<>?\\\\|]", "_", title).strip()
+    if not safe_name:
+        return []
+    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe=" -")
+    filename = urllib.parse.quote(safe_name + ".png", safe="()'!._- ")
+    return [{
+        "name": safe_name + ".png",
+        "type": "file",
+        "download_url": (
+            f"https://thumbnails.libretro.com/{folder}/Named_Boxarts/{filename}"
+        ),
+    }]
+
+
 def libretro_boxart_index(repo):
-    cache_path = LIBRETRO_METADATA_DIR / f"{repo}-Named_Boxarts.json"
+    """Read the public Libretro thumbnail directory, not GitHub's REST API."""
+    cache_path = LIBRETRO_METADATA_DIR / f"{repo}-CDN-Named_Boxarts.json"
     if cache_path.is_file():
         try:
             if time.time() - cache_path.stat().st_mtime < 7 * 24 * 60 * 60:
@@ -1834,28 +1859,39 @@ def libretro_boxart_index(repo):
                     return cached
         except Exception:
             pass
+
+    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe=" -")
+    url = f"https://thumbnails.libretro.com/{folder}/Named_Boxarts/"
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"},
+    )
+    with urllib.request.urlopen(request, timeout=45) as response:
+        page = response.read().decode("utf-8", errors="replace")
+
     entries = []
-    for page in range(1, 101):
-        url = (
-            f"https://api.github.com/repos/libretro-thumbnails/{repo}/contents/"
-            f"Named_Boxarts?ref=master&per_page=100&page={page}"
-        )
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
-        )
-        with urllib.request.urlopen(request, timeout=40) as response:
-            batch = json.loads(response.read().decode("utf-8"))
-        if not isinstance(batch, list):
-            raise RuntimeError("Libretro returned an invalid box-art index.")
-        entries.extend(batch)
-        if len(batch) < 100:
-            break
+    for href in re.findall(r'''(?i)href\\s*=\\s*["']([^"']+)["']''', page):
+        href = html.unescape(href).strip()
+        if not href or href.startswith(("?", "#", "../", "/")):
+            continue
+        name = urllib.parse.unquote(href.rsplit("/", 1)[-1])
+        if Path(name).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+            continue
+        entries.append({
+            "name": name,
+            "type": "file",
+            "download_url": urllib.parse.urljoin(url, href),
+        })
+
+    if not entries:
+        raise RuntimeError("Libretro thumbnail directory returned no image entries.")
+
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", newline="",
-            prefix="gamevault-libretro-index-", suffix=".tmp",
+            prefix="gamevault-libretro-cdn-", suffix=".tmp",
             dir=str(cache_path.parent), delete=False
         ) as stream:
             temp_path = Path(stream.name)
@@ -1868,103 +1904,31 @@ def libretro_boxart_index(repo):
     return entries
 
 
-def artwork_provider_download(url, destination):
-    destination = Path(destination)
-    parsed = urllib.parse.urlparse(str(url or ""))
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    temp_path = None
-    try:
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = response.read()
-        if len(data) <= 1500:
-            return False
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            prefix="gamevault-provider-art-", suffix=".tmp",
-            dir=str(destination.parent), delete=False
-        ) as stream:
-            temp_path = Path(stream.name)
-            stream.write(data)
-        if not tgdb_valid_image(temp_path):
-            return False
-        os.replace(str(temp_path), str(destination))
-        temp_path = None
-        return tgdb_valid_image(destination)
-    except Exception:
-        return False
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-
-
-def provider_build_records(provider, item, matches):
-    config = artwork_provider_config(provider)
-    if not config:
-        return []
-    records = []
-    for match in matches:
-        if provider == "Libretro":
-            name = str(match.get("name", "")).strip()
-            url = str(match.get("download_url", "")).strip()
-            game_id = str(match.get("sha", "")).strip() or name
-            release_date = ""
-            candidate_title = Path(name).stem
-        else:
-            name = str(match.get("id", "")).strip().upper()
-            url = str(match.get("boxart", "") or "").strip()
-            game_id = name
-            release_date = str(match.get("release_date", "") or "")
-            candidate_title = str(match.get("title", "")).strip()
-        if not game_id or not url or not candidate_title:
-            continue
-        suffix = Path(urllib.parse.urlparse(url).path).suffix.lower()
-        if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
-            suffix = ".jpg"
-        safe_title = re.sub(r"[^a-zA-Z0-9._-]+", "-", candidate_title).strip("-")[:60] or "game"
-        unique = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
-        filename = f"{safe_title}-{unique}{suffix}"
-        destination = config[0] / filename
-        if not tgdb_valid_image(destination) and not artwork_provider_download(url, destination):
-            continue
-        records.append({
-            "GameVaultItemID": str(item.get("id", "")),
-            "MediaType": "GAMES",
-            "GameVaultTitle": str(item.get("title", "")),
-            "GameVaultCategory": str(item.get("category", "")),
-            "SearchTitle": str(item.get("title", "")),
-            "ProviderGameID": game_id,
-            "CandidateTitle": candidate_title,
-            "ReleaseDate": release_date,
-            "ArtworkURL": url,
-            "CandidateImage": filename,
-            "SelectionStatus": "PENDING",
-            "ReviewReason": "",
-        })
-    return records
-
 
 def libretro_fetch_and_stage(item):
     system = str(item.get("system", "")).strip()
     repo = LIBRETRO_SYSTEM_REPOS.get(system)
     if not repo:
         return "UNSUPPORTED", 0, 0
+    index_error = ""
     try:
         entries = libretro_boxart_index(repo)
         if not isinstance(entries, list):
-            return "API_ERROR", 0, 0
-        matches = libretro_candidate_matches(item, entries)
-        if not matches:
-            return "EMPTY", 0, 0
-        records = provider_build_records("Libretro", item, matches)
-        if records and not provider_merge_review_records("Libretro", records):
-            return "MANIFEST_ERROR", len(matches), 0
-        return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
-    except Exception:
-        return "API_ERROR", 0, 0
+            entries = []
+    except Exception as exc:
+        # The CDN directory may disable listing. Exact ROM-name URLs are still
+        # attempted directly, so artwork lookup does not depend on GitHub API quota.
+        entries = []
+        index_error = str(exc)
+    matches = libretro_candidate_matches(
+        item, entries + libretro_direct_candidate_entries(item, repo)
+    )
+    if not matches:
+        return ("CDN_ERROR" if index_error and not entries else "EMPTY"), 0, 0
+    records = provider_build_records("Libretro", item, matches)
+    if records and not provider_merge_review_records("Libretro", records):
+        return "MANIFEST_ERROR", len(matches), 0
+    return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
 
 
 def x360db_fetch_and_stage(item):
