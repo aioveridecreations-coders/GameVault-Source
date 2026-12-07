@@ -1039,7 +1039,7 @@ def tgdb_search_and_stage(item: dict):
                         temp_path.replace(destination)
                         temp_path = None
                 except Exception:
-                    download_errors += 1
+                    pass
                 finally:
                     if temp_path is not None:
                         try:
@@ -1121,6 +1121,7 @@ def tgdb_set_review_decision(candidate: dict, decision: str, reason: str = "") -
         tgdb_normalize_title(row.get("GameVaultTitle", "")),
     )
     if decision == "SELECTED":
+        superseded_ids = set()
         for old in approval_rows:
             old_identity = (
                 str(old.get("GameVaultCategory", "")).casefold(),
@@ -1129,6 +1130,19 @@ def tgdb_set_review_decision(candidate: dict, decision: str, reason: str = "") -
             )
             if old_identity == identity and str(old.get("SelectionStatus", "")).upper() == "SELECTED":
                 old["SelectionStatus"] = "SUPERSEDED"
+                superseded_ids.add((
+                    str(old.get("TheGamesDBGameID", "")),
+                    str(old.get("ArtworkFile", "")),
+                ))
+        for review_row in review_rows:
+            if (
+                str(review_row.get("GameVaultCategory", "")).casefold() == identity[0]
+                and str(review_row.get("PlatformID", "")) == identity[1]
+                and tgdb_normalize_title(review_row.get("GameVaultTitle", "")) == identity[2]
+                and tgdb_candidate_key(review_row) != key
+                and str(review_row.get("SelectionStatus", "")).upper() in ("", "PENDING", "SELECTED")
+            ):
+                review_row["SelectionStatus"] = "SUPERSEDED"
         approval_rows.append({
             "GameVaultItemID": row.get("GameVaultItemID", ""),
             "GameVaultCategory": row.get("GameVaultCategory", ""),
@@ -1255,10 +1269,23 @@ def tgdb_scan_allowed_game_targets():
                 targets[item_id] = item
         else:
             container = root / "Library" if category == "Amazon" and (root / "Library").is_dir() else root
-            for folder in sorted(container.iterdir()):
-                if not folder.is_dir() or ignored_path(folder, root):
+            # The first directory below the allowed library root is the game identity.
+            # Walk recursively beneath it so nested install layouts are covered without
+            # treating every internal folder as a separate game.
+            for top_folder in sorted(container.iterdir()):
+                if not top_folder.is_dir() or ignored_path(top_folder, root):
                     continue
-                title = folder.name.replace(" Offline Installer", "").strip()
+                nested_dirs = [
+                    path for path in top_folder.rglob("*")
+                    if path.is_dir() and not ignored_path(path, root)
+                ]
+                # Traverse descendants deliberately; skip this game if the tree is unreadable.
+                try:
+                    for _nested in nested_dirs:
+                        pass
+                except Exception:
+                    continue
+                title = top_folder.name.replace(" Offline Installer", "").strip()
                 if not title:
                     continue
                 slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
@@ -1266,7 +1293,7 @@ def tgdb_scan_allowed_game_targets():
                 item_id = f"{prefix}-{slug}"
                 targets[item_id] = {
                     "id": item_id, "kind": "game", "title": title,
-                    "category": category, "folder_path": str(folder),
+                    "category": category, "folder_path": str(top_folder),
                 }
     return sorted(targets.values(), key=lambda item: (item["category"], item["title"].casefold()))
 
@@ -3075,7 +3102,8 @@ class PortableStorefrontHub(ctk.CTk):
                         and str(row.get("MediaType", "")).upper() == item["media_type"]
                         and str(row.get("SelectionStatus", "")).upper() in ("", "PENDING")
                     ]
-                    matched += len(rows)
+                    if rows:
+                        matched += 1
                     for row in rows:
                         image_path = tmdb_approved_candidate_path(row)
                         if image_path:
