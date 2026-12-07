@@ -1017,7 +1017,7 @@ def tgdb_recovery_records_from_payload(targets, candidate_files, payload):
     }
     records = []
     for image_path in candidate_files:
-        match = re.match(r"^(\\d+)-(.+)\\.jpg$", image_path.name, re.IGNORECASE)
+        match = re.match(r"^(\d+)-(.+)\.jpg$", image_path.name, re.IGNORECASE)
         if not match:
             continue
         game_id, filename_title = match.groups()
@@ -1083,7 +1083,7 @@ def tgdb_recover_existing_candidate_queue():
     ids = sorted({
         match.group(1)
         for path in candidate_files
-        if (match := re.match(r"^(\\d+)-.+\\.jpg$", path.name, re.IGNORECASE))
+        if (match := re.match(r"^(\d+)-.+\.jpg$", path.name, re.IGNORECASE))
     })
     if not ids:
         raise RuntimeError("No valid existing TheGamesDB candidate images were found.")
@@ -3644,7 +3644,7 @@ class PortableStorefrontHub(ctk.CTk):
             return
         if not messagebox.askyesno(
             "Recover Existing Game Artwork",
-            "Rebuild the TheGamesDB review list from the 68 images already on the HDD?\\n\\n"
+            "Rebuild the TheGamesDB review list from the existing images already on the HDD?\n\n"
             "This does not download images, change artwork approvals, or touch Movies & TV decisions. "
             "The current broken manifest will be backed up before replacement."
         ):
