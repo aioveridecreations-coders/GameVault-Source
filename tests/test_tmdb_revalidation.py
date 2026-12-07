@@ -257,3 +257,95 @@ class TheGamesDBCSVManifestTests(unittest.TestCase):
         self.assertEqual(
             rows[0]["CandidateTitle"], "The Simpsons Game (Updated Metadata)"
         )
+
+
+
+TGDB_RECOVERY_FUNCTIONS = {
+    "tgdb_normalize_title",
+    "tgdb_title_is_relevant",
+    "tgdb_platform_id",
+    "tgdb_recovery_records_from_payload",
+}
+
+
+def load_tgdb_recovery_helper():
+    tree = ast.parse(TGDB_SOURCE.read_text(encoding="utf-8"))
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in TGDB_RECOVERY_FUNCTIONS
+    ]
+    found = {node.name for node in nodes}
+    if found != TGDB_RECOVERY_FUNCTIONS:
+        raise AssertionError(
+            f"Missing recovery helpers: {sorted(TGDB_RECOVERY_FUNCTIONS - found)}"
+        )
+    namespace = {
+        "re": re,
+        "difflib": __import__("difflib"),
+        "Path": Path,
+        "TGDB_REVIEW_FIELDS": TGDB_FIELDS,
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(TGDB_SOURCE), "exec"), namespace)
+    return namespace
+
+
+class TheGamesDBCandidateRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.helpers = load_tgdb_recovery_helper()
+        self.image = Path("10925-The-Simpsons-Game.jpg")
+        self.targets = [{
+            "id": "x360-the-simpsons-game",
+            "title": "The Simpsons Game",
+            "category": "Xbox 360",
+            "system": "Xbox 360",
+        }]
+        self.payload = {
+            "data": {
+                "games": [{
+                    "id": 10925,
+                    "game_title": "The Simpsons Game",
+                    "release_date": "2007-10-30",
+                    "platform": 15,
+                }]
+            },
+            "include": {
+                "boxart": {
+                    "data": {
+                        "10925": [{
+                            "type": "boxart",
+                            "side": "front",
+                            "filename": "boxart/front/10925-1.jpg",
+                        }]
+                    }
+                }
+            },
+        }
+
+    def test_rebuilds_record_from_existing_image_and_api_metadata(self):
+        rows = self.helpers["tgdb_recovery_records_from_payload"](
+            self.targets, [self.image], self.payload
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["GameVaultItemID"], "x360-the-simpsons-game")
+        self.assertEqual(rows[0]["TheGamesDBGameID"], "10925")
+        self.assertEqual(rows[0]["CandidateImage"], self.image.name)
+        self.assertEqual(rows[0]["SelectionStatus"], "PENDING")
+
+    def test_does_not_guess_when_title_matches_multiple_targets(self):
+        ambiguous = self.targets + [{
+            "id": "emu-other-the-simpsons-game",
+            "title": "The Simpsons Game",
+            "category": "Emulation",
+            "system": "",
+        }]
+        rows = self.helpers["tgdb_recovery_records_from_payload"](
+            ambiguous, [self.image], self.payload
+        )
+        self.assertEqual(rows, [])
+
+    def test_rejects_filename_title_that_does_not_match_api_game_title(self):
+        wrong_name = Path("10925-Another-Game.jpg")
+        rows = self.helpers["tgdb_recovery_records_from_payload"](
+            self.targets, [wrong_name], self.payload
+        )
+        self.assertEqual(rows, [])
