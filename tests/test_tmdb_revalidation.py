@@ -462,3 +462,49 @@ class AdditionalArtworkProviderMatchingTests(unittest.TestCase):
         ):
             self.assertIn(name, source)
         self.assertIn('provider_set_review_decision(provider, candidate, decision, reason)', source)
+
+
+SCAN_BREAKDOWN_SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
+
+
+class GameArtworkScanBreakdownTests(unittest.TestCase):
+    def setUp(self):
+        tree = ast.parse(SCAN_BREAKDOWN_SOURCE.read_text(encoding="utf-8"))
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "tgdb_game_target_breakdown"
+        ]
+        if len(nodes) != 1:
+            raise AssertionError("Missing tgdb_game_target_breakdown helper")
+        namespace = {}
+        exec(
+            compile(ast.Module(body=nodes, type_ignores=[]), str(SCAN_BREAKDOWN_SOURCE), "exec"),
+            namespace,
+        )
+        self.breakdown = namespace["tgdb_game_target_breakdown"]
+
+    def test_groups_storefronts_and_each_emulation_system(self):
+        targets = [
+            {"category": "Amazon", "title": "Amazon Game"},
+            {"category": "GOG", "title": "GOG Game"},
+            {"category": "GOG", "title": "Offline Installer"},
+            {"category": "PS2", "system": "PS2", "title": "PS2 ROM"},
+            {"category": "NES", "system": "NES", "title": "NES ROM"},
+            {"category": "Xbox 360", "system": "Xbox 360", "title": "Xbox ROM"},
+            {"category": "Emulation", "system": "", "title": "Unknown ROM"},
+        ]
+        self.assertEqual(
+            self.breakdown(targets),
+            {
+                "Amazon": 1,
+                "Emulation — NES": 1,
+                "Emulation — PS2": 1,
+                "Emulation — Unclassified": 1,
+                "GOG": 2,
+                "Xbox 360": 1,
+            },
+        )
+
+    def test_empty_scan_returns_empty_breakdown(self):
+        self.assertEqual(self.breakdown([]), {})
