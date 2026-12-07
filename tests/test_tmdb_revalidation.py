@@ -335,8 +335,8 @@ class TheGamesDBCandidateRecoveryTests(unittest.TestCase):
         ambiguous = self.targets + [{
             "id": "emu-other-the-simpsons-game",
             "title": "The Simpsons Game",
-            "category": "Emulation",
-            "system": "",
+            "category": "Xbox 360",
+            "system": "Xbox 360",
         }]
         rows = self.helpers["tgdb_recovery_records_from_payload"](
             ambiguous, [self.image], self.payload
