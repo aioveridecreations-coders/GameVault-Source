@@ -1006,6 +1006,170 @@ def tgdb_merge_review_records(new_records) -> bool:
     )
 
 
+def tgdb_recovery_records_from_payload(targets, candidate_files, payload):
+    """Rebuild review rows from existing candidate images and authoritative TGDB metadata."""
+    games = payload.get("data", {}).get("games", [])
+    boxart = payload.get("include", {}).get("boxart", {})
+    image_data = boxart.get("data", {})
+    games_by_id = {
+        str(game.get("id", "")).strip(): game
+        for game in games if isinstance(game, dict)
+    }
+    records = []
+    for image_path in candidate_files:
+        match = re.match(r"^(\\d+)-(.+)\\.jpg$", image_path.name, re.IGNORECASE)
+        if not match:
+            continue
+        game_id, filename_title = match.groups()
+        game = games_by_id.get(game_id)
+        if not game:
+            continue
+        candidate_title = str(game.get("game_title", "")).strip()
+        if not candidate_title or tgdb_normalize_title(filename_title) != tgdb_normalize_title(candidate_title):
+            continue
+        game_platform = str(game.get("platform", "")).strip()
+        matching_targets = []
+        for item in targets:
+            if not tgdb_title_is_relevant(str(item.get("title", "")), candidate_title):
+                continue
+            expected_platform = tgdb_platform_id(item)
+            if expected_platform is not None and str(expected_platform) != game_platform:
+                continue
+            matching_targets.append(item)
+        # Never guess when the same title could belong to multiple platforms/items.
+        if len(matching_targets) != 1:
+            continue
+        item = matching_targets[0]
+        front_images = [
+            image for image in image_data.get(game_id, [])
+            if isinstance(image, dict)
+            and str(image.get("type", "")).casefold() == "boxart"
+            and str(image.get("side", "")).casefold() == "front"
+            and str(image.get("filename", "")).startswith("boxart/front/")
+            and ".." not in Path(str(image.get("filename", ""))).parts
+        ]
+        relative_image = image_path.name
+        for image in front_images:
+            records.append({
+                "GameVaultItemID": str(item.get("id", "")),
+                "MediaType": "GAMES",
+                "GameVaultTitle": str(item.get("title", "")),
+                "GameVaultCategory": str(item.get("category", "")),
+                "SearchTitle": str(item.get("title", "")),
+                "PlatformID": game_platform,
+                "TheGamesDBGameID": game_id,
+                "CandidateTitle": candidate_title,
+                "ReleaseDate": str(game.get("release_date", "") or ""),
+                "ArtworkFile": str(image.get("filename", "")),
+                "CandidateImage": relative_image,
+                "SelectionStatus": "PENDING",
+                "ReviewReason": "",
+            })
+    return records
+
+
+def tgdb_recover_existing_candidate_queue():
+    """Rebuild the TGDB review manifest from already-downloaded images; never downloads images."""
+    if not TGDB_KEY_FILE.is_file():
+        raise RuntimeError("TheGamesDB API key file is missing.")
+    api_key = TGDB_KEY_FILE.read_text(encoding="utf-8-sig").strip()
+    if not api_key or any(char.isspace() for char in api_key):
+        raise RuntimeError("TheGamesDB API key is empty or invalid.")
+
+    candidate_files = sorted(
+        path for path in TGDB_CANDIDATE_DIR.iterdir()
+        if path.is_file() and tgdb_valid_image(path)
+    ) if TGDB_CANDIDATE_DIR.is_dir() else []
+    ids = sorted({
+        match.group(1)
+        for path in candidate_files
+        if (match := re.match(r"^(\\d+)-.+\\.jpg$", path.name, re.IGNORECASE))
+    })
+    if not ids:
+        raise RuntimeError("No valid existing TheGamesDB candidate images were found.")
+
+    combined = {"data": {"games": []}, "include": {"boxart": {"data": {}}}}
+    endpoint = TGDB_API_BASE.replace("/v1.1", "/v1") + "/Games/ByGameID"
+    for offset in range(0, len(ids), 35):
+        batch = ids[offset:offset + 35]
+        params = {"apikey": api_key, "id": ",".join(batch), "include": "boxart,platform"}
+        url = endpoint + "?" + urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        if not isinstance(payload, dict) or str(payload.get("status", "")).casefold() != "success":
+            raise RuntimeError("TheGamesDB did not return a successful metadata response.")
+        combined["data"]["games"].extend(payload.get("data", {}).get("games", []))
+        batch_images = payload.get("include", {}).get("boxart", {}).get("data", {})
+        combined["include"]["boxart"]["data"].update(batch_images)
+
+    targets = tgdb_scan_allowed_game_targets()
+    recovered = tgdb_recovery_records_from_payload(targets, candidate_files, combined)
+    if not recovered:
+        raise RuntimeError(
+            "No candidate records could be matched safely. The existing images and manifest were left unchanged."
+        )
+
+    # Recover the one row from the malformed literal-separator CSV, if present.
+    existing = []
+    if TGDB_REVIEW_MANIFEST_FILE.is_file():
+        raw = TGDB_REVIEW_MANIFEST_FILE.read_text(encoding="utf-8-sig")
+        if "\\r\\n" in raw and "\r\n" not in raw:
+            raw = raw.replace("\\r\\n", "\n")
+        reader = csv.DictReader(io.StringIO(raw))
+        if tuple(reader.fieldnames or ()) == tuple(TGDB_REVIEW_FIELDS):
+            existing = [dict(row) for row in reader]
+
+    merged = []
+    positions = {}
+    for row in existing + recovered:
+        normalized = {field: str(row.get(field, "") or "") for field in TGDB_REVIEW_FIELDS}
+        if not normalized["GameVaultItemID"] or not normalized["TheGamesDBGameID"].isdigit():
+            continue
+        if not normalized["ArtworkFile"].startswith("boxart/front/"):
+            continue
+        if tgdb_candidate_path(normalized) is None:
+            continue
+        key = tgdb_candidate_key(normalized)
+        if key in positions:
+            old = merged[positions[key]]
+            # Existing explicit decisions always win over reconstructed PENDING rows.
+            if str(old.get("SelectionStatus", "")).upper() in ("SELECTED", "REJECTED"):
+                continue
+            if str(normalized.get("SelectionStatus", "")).upper() in ("SELECTED", "REJECTED"):
+                merged[positions[key]] = normalized
+        else:
+            positions[key] = len(merged)
+            merged.append(normalized)
+
+    if not merged:
+        raise RuntimeError("No valid rows remained after validating the candidate images.")
+
+    backup_path = None
+    if TGDB_REVIEW_MANIFEST_FILE.exists():
+        backup_dir = TGDB_REVIEW_DIR / "Backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup_path = backup_dir / f"TheGamesDB-Artwork-Candidates-pre-recovery-{stamp}.csv"
+        shutil.copy2(TGDB_REVIEW_MANIFEST_FILE, backup_path)
+
+    if not tgdb_write_csv_atomic(TGDB_REVIEW_MANIFEST_FILE, merged, TGDB_REVIEW_FIELDS):
+        raise RuntimeError("Could not write the recovered manifest.")
+    ok, verified = tgdb_read_review_records()
+    if not ok or len(verified) != len(merged) or any(tgdb_candidate_path(row) is None for row in verified):
+        if backup_path and backup_path.is_file():
+            shutil.copy2(backup_path, TGDB_REVIEW_MANIFEST_FILE)
+        raise RuntimeError("The recovered manifest failed verification; the original was restored.")
+    return {
+        "images_checked": len(candidate_files),
+        "records_recovered": len(verified),
+        "unique_games": len({row["GameVaultItemID"] for row in verified}),
+        "backup": str(backup_path) if backup_path else "",
+    }
+
+
 def tgdb_search_and_stage(item: dict):
     """Search TheGamesDB only; download front-boxart candidates into the review area."""
     if not TGDB_KEY_FILE.is_file():
@@ -3028,6 +3192,16 @@ class PortableStorefrontHub(ctk.CTk):
             hover_color="#806828",
             command=self._revalidate_tmdb_pending_candidates,
         ).pack(side="right", padx=(0, 8))
+        self.review_recover_button = ctk.CTkButton(
+            heading,
+            text="Recover Existing Game Candidates",
+            width=225,
+            height=30,
+            fg_color="#245b46",
+            hover_color="#2d7358",
+            command=self._recover_tgdb_candidate_queue,
+        )
+        self.review_recover_button.pack(side="right", padx=(0, 8))
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
@@ -3463,6 +3637,37 @@ class PortableStorefrontHub(ctk.CTk):
         else:
             self.art_btn_games.configure(state="normal", text="🎮 Fetch Game Artwork")
             self.art_btn_media.configure(state="normal", text="🎬 Fetch Movies & TV Artwork")
+
+    def _recover_tgdb_candidate_queue(self):
+        if self.art_job_active:
+            messagebox.showinfo("Artwork Recovery", "Another artwork operation is already running.")
+            return
+        if not messagebox.askyesno(
+            "Recover Existing Game Artwork",
+            "Rebuild the TheGamesDB review list from the 68 images already on the HDD?\\n\\n"
+            "This does not download images, change artwork approvals, or touch Movies & TV decisions. "
+            "The current broken manifest will be backed up before replacement."
+        ):
+            return
+        self._set_artwork_job_buttons(True, "TheGamesDB")
+        if getattr(self, "review_recover_button", None):
+            self.review_recover_button.configure(state="disabled", text="Recovering...")
+        threading.Thread(target=self._recover_tgdb_candidate_queue_worker, daemon=True).start()
+
+    def _recover_tgdb_candidate_queue_worker(self):
+        try:
+            result = tgdb_recover_existing_candidate_queue()
+            self.set_status(
+                f"Game artwork recovery complete — checked {result['images_checked']} existing images, "
+                f"recovered {result['records_recovered']} review candidates across "
+                f"{result['unique_games']} games. No images were downloaded."
+            )
+        except Exception as exc:
+            self.set_status(f"Game artwork recovery stopped safely: {exc}")
+        finally:
+            self.after(0, lambda: self._set_artwork_job_buttons(False))
+            self.after(0, self.refresh_review_artwork)
+            self.after(0, self.schedule_redraw)
 
     def start_fetch_game_artwork(self):
         if self.art_job_active:
