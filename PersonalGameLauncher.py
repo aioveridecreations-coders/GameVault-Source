@@ -2680,6 +2680,11 @@ class PortableStorefrontHub(ctk.CTk):
         self.canvas_wrap = canvas_wrap
         self.review_frame = ctk.CTkScrollableFrame(main_panel, fg_color="#121212", corner_radius=0)
         self.review_photo_refs = []
+        self.review_card_widgets = {}
+        self.review_group_widgets = {}
+        self.review_group_card_counts = {}
+        self.review_count_label = None
+        self.review_empty_label = None
 
         self.canvas = tk.Canvas(canvas_wrap, bg="#121212", highlightthickness=0, bd=0)
         self.v_scroll = ctk.CTkScrollbar(canvas_wrap, orientation="vertical", command=self._on_scrollbar)
@@ -2987,6 +2992,11 @@ class PortableStorefrontHub(ctk.CTk):
         for child in self.review_frame.winfo_children():
             child.destroy()
         self.review_photo_refs = []
+        self.review_card_widgets = {}
+        self.review_group_widgets = {}
+        self.review_group_card_counts = {}
+        self.review_count_label = None
+        self.review_empty_label = None
 
         heading = ctk.CTkFrame(self.review_frame, fg_color="transparent")
         heading.pack(fill="x", padx=12, pady=(12, 8))
@@ -3041,20 +3051,22 @@ class PortableStorefrontHub(ctk.CTk):
             str(r.get("GameVaultTitle", "")).casefold(),
             str(r.get("CandidateTitle", "")).casefold(),
         ))
-        ctk.CTkLabel(
+        self.review_count_label = ctk.CTkLabel(
             heading,
             text=f"{len(pending)} pending candidate(s)  •  "
                  f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
                  f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
-        ).pack(anchor="w", pady=(4, 0))
+        )
+        self.review_count_label.pack(anchor="w", pady=(4, 0))
 
         if not pending:
-            ctk.CTkLabel(
+            self.review_empty_label = ctk.CTkLabel(
                 self.review_frame,
                 text="There are no pending artwork candidates to review.",
                 text_color="#b8b8c0", font=ctk.CTkFont(size=15),
-            ).pack(anchor="w", padx=14, pady=18)
+            )
+            self.review_empty_label.pack(anchor="w", padx=14, pady=18)
             return
 
         groups = {}
@@ -3074,6 +3086,8 @@ class PortableStorefrontHub(ctk.CTk):
             )
             group = ctk.CTkFrame(self.review_frame, fg_color="#19191f", corner_radius=10)
             group.pack(fill="x", padx=12, pady=8)
+            self.review_group_widgets[group_key] = group
+            self.review_group_card_counts[group_key] = 0
             ctk.CTkLabel(
                 group,
                 text=f"{title}  |  {media_type}  |  {provider}  |  {len(candidates)} candidate(s)",
@@ -3084,6 +3098,13 @@ class PortableStorefrontHub(ctk.CTk):
             for record in candidates:
                 card = ctk.CTkFrame(group, fg_color="#24242c", corner_radius=8)
                 card.pack(fill="x", padx=10, pady=6)
+                card_key = self._review_artwork_ui_key(record)
+                self.review_card_widgets[card_key] = {
+                    "widget": card,
+                    "group_key": group_key,
+                    "photo": None,
+                }
+                self.review_group_card_counts[group_key] += 1
                 content = ctk.CTkFrame(card, fg_color="transparent")
                 content.pack(fill="x", padx=10, pady=10)
 
@@ -3097,6 +3118,7 @@ class PortableStorefrontHub(ctk.CTk):
                         poster_image = Image.open(poster_path).convert("RGB")
                         poster_image.thumbnail((150, 220))
                         poster_photo = ImageTk.PhotoImage(poster_image, master=content)
+                        self.review_card_widgets[card_key]["photo"] = poster_photo
                         self.review_photo_refs.append(poster_photo)
                         ctk.CTkLabel(content, text="", image=poster_photo).pack(
                             side="left", padx=(0, 14), anchor="n"
@@ -3332,6 +3354,73 @@ class PortableStorefrontHub(ctk.CTk):
                 }
         return applied
 
+    def _review_artwork_ui_key(self, record):
+        provider = str(record.get("Provider", "TMDB")).strip()
+        if provider == "TheGamesDB":
+            return ("TheGamesDB",) + tgdb_candidate_key(record)
+        return ("TMDB",) + tmdb_candidate_record_key(record)
+
+    def _sync_review_artwork_pending_ui(self):
+        """Remove decided cards in place without rebuilding posters or groups."""
+        tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        tgdb_ok, tgdb_rows = tgdb_read_review_records()
+        if not tmdb_ok or not tgdb_ok:
+            # Keep the visible queue intact if its manifests cannot be re-read.
+            return
+
+        pending_keys = set()
+        pending_tmdb = 0
+        pending_tgdb = 0
+        for row in tmdb_rows:
+            if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                pending_keys.add(("TMDB",) + tmdb_candidate_record_key(row))
+                pending_tmdb += 1
+        for row in tgdb_rows:
+            if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                pending_keys.add(("TheGamesDB",) + tgdb_candidate_key(row))
+                pending_tgdb += 1
+
+        for card_key, entry in list(self.review_card_widgets.items()):
+            if card_key in pending_keys:
+                continue
+            try:
+                entry["widget"].destroy()
+            except Exception:
+                pass
+            photo = entry.get("photo")
+            if photo in self.review_photo_refs:
+                self.review_photo_refs.remove(photo)
+            group_key = entry.get("group_key")
+            self.review_group_card_counts[group_key] = max(
+                0, self.review_group_card_counts.get(group_key, 0) - 1
+            )
+            self.review_card_widgets.pop(card_key, None)
+            if self.review_group_card_counts[group_key] == 0:
+                group = self.review_group_widgets.pop(group_key, None)
+                if group is not None:
+                    try:
+                        group.destroy()
+                    except Exception:
+                        pass
+                self.review_group_card_counts.pop(group_key, None)
+
+        total_pending = pending_tmdb + pending_tgdb
+        if self.review_count_label is not None:
+            self.review_count_label.configure(
+                text=f"{total_pending} pending candidate(s)  •  "
+                     f"TMDB: {pending_tmdb}  •  TheGamesDB: {pending_tgdb}"
+            )
+        if total_pending == 0 and self.review_empty_label is None:
+            self.review_empty_label = ctk.CTkLabel(
+                self.review_frame,
+                text="There are no pending artwork candidates to review.",
+                text_color="#b8b8c0", font=ctk.CTkFont(size=15),
+            )
+            self.review_empty_label.pack(anchor="w", padx=14, pady=18)
+        elif total_pending > 0 and self.review_empty_label is not None:
+            self.review_empty_label.destroy()
+            self.review_empty_label = None
+
     def _review_artwork_decision(self, candidate, decision, reason=""):
         provider = str(candidate.get("Provider", "TMDB"))
         result = (
@@ -3352,8 +3441,7 @@ class PortableStorefrontHub(ctk.CTk):
                     "The selection was saved, but the image could not be copied into the artwork cache. "
                     "The selected candidate remains available for recovery.",
                 )
-        self.refresh_review_artwork()
-        self.schedule_redraw()
+        self._sync_review_artwork_pending_ui()
 
     def _set_artwork_job_buttons(self, active, provider=""):
         self.art_job_active = bool(active)
