@@ -99,6 +99,27 @@ class TMDBPendingRevalidationTests(unittest.TestCase):
         self.assertEqual([item["index"] for item in plan], [0])
         self.assertIn("Title mismatch", plan[0]["reason"])
 
+    def test_unknown_year_does_not_reject_exact_title(self):
+        reason = HELPERS["tmdb_candidate_rejection_reason"](
+            "Example Film (2020)",
+            "Example Film",
+            "",
+        )
+        self.assertEqual(reason, "")
+
+    def test_planning_does_not_mutate_source_rows(self):
+        rows = [{
+            "SelectionStatus": "PENDING",
+            "SearchTitle": "Wanted Film (2022)",
+            "GameVaultTitle": "Wanted Film (2022)",
+            "CandidateTitle": "Wrong Film",
+            "ReleaseDate": "2022-01-01",
+            "LocalImage": "Movies/candidate.jpg",
+        }]
+        before = [dict(row) for row in rows]
+        HELPERS["tmdb_pending_revalidation_plan"](rows)
+        self.assertEqual(rows, before)
+
     def test_empty_status_is_treated_as_pending(self):
         rows = [{
             "SelectionStatus": "",
