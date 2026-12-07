@@ -231,8 +231,8 @@ class TheGamesDBCSVManifestTests(unittest.TestCase):
             self.manifest, [self.record], TGDB_FIELDS
         ))
         raw = self.manifest.read_bytes()
-        self.assertEqual(raw.count(b"\\r\\n"), 2)
-        self.assertNotIn(b"\\\\r\\\\n", raw)
+        self.assertEqual(raw.count(b"\r\n"), 2)
+        self.assertNotIn(b"\\r\\n", raw)
         rows = list(csv.DictReader(self.manifest.open(
             "r", encoding="utf-8-sig", newline=""
         )))
