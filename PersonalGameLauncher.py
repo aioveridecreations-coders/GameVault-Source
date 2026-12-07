@@ -3200,6 +3200,16 @@ class PortableStorefrontHub(ctk.CTk):
             if TMDB_REVIEW_MANIFEST_FILE.is_file()
             else None
         )
+        # Abort if another action changed the manifest after the preview was built.
+        snapshot_ok, snapshot_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        if not snapshot_ok or snapshot_rows != rows:
+            messagebox.showwarning(
+                "TMDB Revalidation",
+                "The TMDB review manifest changed while the preview was open. "
+                "No changes were made; refresh the review queue and try again.",
+            )
+            return
+
         updated_rows = [dict(row) for row in rows]
         changed = {}
         for entry in plan:
@@ -3224,16 +3234,17 @@ class PortableStorefrontHub(ctk.CTk):
         if verified:
             for index, before in enumerate(rows):
                 after = verified_rows[index]
-                if index in changed:
-                    if (
-                        str(after.get("SelectionStatus", "")).strip().upper() != "REJECTED"
-                        or str(after.get("ReviewReason", "")) != changed[index]
-                    ):
+                for field in TMDB_MANIFEST_FIELDS:
+                    if index in changed and field in ("SelectionStatus", "ReviewReason"):
+                        continue
+                    if str(after.get(field, "")) != str(before.get(field, "")):
                         verified = False
                         break
-                elif (
-                    str(after.get("SelectionStatus", "")) != str(before.get("SelectionStatus", ""))
-                    or str(after.get("ReviewReason", "")) != str(before.get("ReviewReason", ""))
+                if not verified:
+                    break
+                if index in changed and (
+                    str(after.get("SelectionStatus", "")).strip().upper() != "REJECTED"
+                    or str(after.get("ReviewReason", "")) != changed[index]
                 ):
                     verified = False
                     break
