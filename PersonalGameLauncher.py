@@ -1508,16 +1508,28 @@ def archive_and_clear_artwork_review_queue():
             elif file_digest(source) != file_digest(destination):
                 raise RuntimeError(f"Backup verification failed: {source.name}")
 
-        tmdb_ok, _ = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
-        tgdb_ok, _ = tgdb_read_review_records()
+        tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
+        tgdb_ok, tgdb_rows = tgdb_read_review_records()
         if not tmdb_ok or not tgdb_ok:
             raise RuntimeError("A review manifest could not be read; nothing was cleared.")
 
+        # Remove only pending/undecided review rows. Preserve every SELECTED,
+        # REJECTED, or otherwise explicitly decided record in the live manifests.
+        tmdb_kept = [
+            row for row in tmdb_rows
+            if str(row.get("SelectionStatus", "")).strip().upper()
+            not in ("", "PENDING")
+        ]
+        tgdb_kept = [
+            row for row in tgdb_rows
+            if str(row.get("SelectionStatus", "")).strip().upper()
+            not in ("", "PENDING")
+        ]
         tmdb_had_file = TMDB_REVIEW_MANIFEST_FILE.exists()
         tgdb_had_file = TGDB_REVIEW_MANIFEST_FILE.exists()
-        if not tmdb_write_csv_atomic(TMDB_REVIEW_MANIFEST_FILE, [], TMDB_MANIFEST_FIELDS):
-            raise RuntimeError("Could not reset the TMDB review manifest.")
-        if not tgdb_write_csv_atomic(TGDB_REVIEW_MANIFEST_FILE, [], TGDB_REVIEW_FIELDS):
+        if not tmdb_write_csv_atomic(TMDB_REVIEW_MANIFEST_FILE, tmdb_kept, TMDB_MANIFEST_FIELDS):
+            raise RuntimeError("Could not clear pending TMDB rows.")
+        if not tgdb_write_csv_atomic(TGDB_REVIEW_MANIFEST_FILE, tgdb_kept, TGDB_REVIEW_FIELDS):
             # Restore both manifests from the verified snapshot on partial failure.
             for original, backup, existed in (
                 (TMDB_REVIEW_MANIFEST_FILE, archive_root / "TMDB-Artwork-Candidates.csv", tmdb_had_file),
@@ -1527,7 +1539,7 @@ def archive_and_clear_artwork_review_queue():
                     shutil.copy2(backup, original)
                 elif not existed:
                     original.unlink(missing_ok=True)
-            raise RuntimeError("Could not reset the TheGamesDB manifest; original manifests were restored.")
+            raise RuntimeError("Could not clear pending TheGamesDB rows; original manifests were restored.")
 
         return True, str(archive_root), (
             "Review queue cleared. Both original manifests and candidate folders "
