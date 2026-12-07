@@ -1,5 +1,6 @@
 import ast
 import re
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def load_helpers():
     found = {node.name for node in nodes}
     if found != FUNCTIONS:
         raise AssertionError(f"Missing TMDB helpers: {sorted(FUNCTIONS - found)}")
-    namespace = {"re": re}
+    namespace = {"re": re, "unicodedata": unicodedata}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
     return namespace
 
