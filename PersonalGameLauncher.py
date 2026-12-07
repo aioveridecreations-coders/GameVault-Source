@@ -1,4 +1,5 @@
 import io
+import html
 import os
 import re
 import sys
@@ -1826,7 +1827,7 @@ def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
 
 def libretro_cdn_folder(repo):
     """Convert the Libretro repository name to its public thumbnail playlist folder."""
-    return str(repo or "").replace("_", " - ")
+    return str(repo or "").replace("_-_", " - ").replace("_", " ")
 
 
 def libretro_direct_candidate_entries(item, repo):
@@ -1834,7 +1835,7 @@ def libretro_direct_candidate_entries(item, repo):
     title = str(item.get("title", "")).strip()
     if not title:
         return []
-    safe_name = re.sub(r"[&*/:<>?\\\\|]", "_", title).strip()
+    safe_name = re.sub(r"[&*/:<>?\\|]", "_", title).strip()
     if not safe_name:
         return []
     folder = urllib.parse.quote(libretro_cdn_folder(repo), safe=" -")
@@ -1870,7 +1871,7 @@ def libretro_boxart_index(repo):
         page = response.read().decode("utf-8", errors="replace")
 
     entries = []
-    for href in re.findall(r'''(?i)href\\s*=\\s*["']([^"']+)["']''', page):
+    for href in re.findall(r'''(?i)href\s*=\s*["']([^"']+)["']''', page):
         href = html.unescape(href).strip()
         if not href or href.startswith(("?", "#", "../", "/")):
             continue
