@@ -1817,10 +1817,10 @@ def libretro_boxart_index(repo):
         except Exception:
             pass
     entries = []
-    for page in range(1, 21):
+    for page in range(1, 101):
         url = (
             f"https://api.github.com/repos/libretro-thumbnails/{repo}/contents/"
-            f"Named_Boxarts?ref=master&per_page=1000&page={page}"
+            f"Named_Boxarts?ref=master&per_page=100&page={page}"
         )
         request = urllib.request.Request(
             url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
@@ -1830,7 +1830,7 @@ def libretro_boxart_index(repo):
         if not isinstance(batch, list):
             raise RuntimeError("Libretro returned an invalid box-art index.")
         entries.extend(batch)
-        if len(batch) < 1000:
+        if len(batch) < 100:
             break
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
