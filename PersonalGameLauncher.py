@@ -1861,7 +1861,7 @@ def libretro_boxart_index(repo):
         except Exception:
             pass
 
-    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe=" -")
+    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe="-")
     url = f"https://thumbnails.libretro.com/{folder}/Named_Boxarts/"
     request = urllib.request.Request(
         url,
