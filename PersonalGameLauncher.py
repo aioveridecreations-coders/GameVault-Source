@@ -459,8 +459,16 @@ def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
 
         # A normal game folder with one logical ROM group is one game, even when
         # that group contains multiple discs or tracks in nested subfolders.
+        disc_folder_pattern = re.compile(
+            r"(?i)^(?:disc|disk|cd|part)[\s._-]*\d+$"
+        )
+        named_disc_folder_pattern = re.compile(
+            rf"(?i)^{re.escape(folder.name)}[\s._-]+"
+            r"(?:disc|disk|cd|part)[\s._-]*\d+$"
+        )
         disc_subfolders_only = bool(child_dirs) and all(
-            re.match(r"(?i)^(?:disc|disk|cd|part)[\s._-]*\d+$", child.name)
+            disc_folder_pattern.fullmatch(child.name)
+            or named_disc_folder_pattern.fullmatch(child.name)
             for child in child_dirs
         )
         can_be_game_folder = bool(immediate_files) or disc_subfolders_only
@@ -474,7 +482,21 @@ def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
             return
 
         if groups and len(groups) > 1 and not collection_folder and can_be_game_folder:
-            emit_collection_files(all_files, folder)
+            # Special case: an opaque Mega Drive dump name alongside a
+            # correctly named ROM in its game folder. Do not merge ordinary
+            # folders containing multiple distinct game titles.
+            folder_key = rom_group_key(Path(folder.name))
+            has_named_folder_rom = any(
+                rom_group_key(path) == folder_key for path in immediate_files
+            )
+            has_opaque_md_dump = any(
+                re.fullmatch(r"(?i)md\d+[a-z0-9]*", path.stem)
+                for path in immediate_files
+            )
+            if has_named_folder_rom and has_opaque_md_dump:
+                emit_game(folder.name, immediate_files, folder)
+            else:
+                emit_collection_files(all_files, folder)
             return
 
         if immediate_files:
