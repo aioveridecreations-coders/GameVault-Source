@@ -22,7 +22,7 @@ def load_inventory_builder():
         raise AssertionError("Game artwork inventory helper is missing")
 
     def normalize(value):
-        return re.sub(r"\\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(value).casefold())).strip()
+        return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(value).casefold())).strip()
 
     namespace = {
         "Path": Path,
