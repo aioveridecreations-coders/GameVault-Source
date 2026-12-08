@@ -11,6 +11,24 @@ from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
 
 
+def load_libretro_matcher():
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    names = {
+        "artwork_provider_normalize_title",
+        "libretro_base_title",
+        "libretro_candidate_matches",
+    }
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in names
+    ]
+    if {node.name for node in nodes} != names:
+        raise AssertionError("Libretro matching helpers are missing")
+    namespace = {"Path": Path, "re": __import__("re"), "unicodedata": __import__("unicodedata")}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace["libretro_candidate_matches"]
+
+
 def load_builder():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     function = next(
@@ -22,6 +40,49 @@ def load_builder():
     if function is None:
         raise AssertionError("provider_build_records is missing")
     return function
+
+
+class LibretroCandidateMatchingTests(unittest.TestCase):
+    def setUp(self):
+        self.match = load_libretro_matcher()
+
+    def test_rom_variants_produce_only_one_review_candidate(self):
+        title = "Adventures of Rad Gravity, The"
+        names = [
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US).png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[b2].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[b3].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[b4].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[b].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[h Vimm][iNES title].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[h][b4][iNES title].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[h][iNES title].png",
+            "Adventures of Rad Gravity, The (1990-12)(Activision)(US)[tr pl].png",
+            "Adventures of Rad Gravity, The (1991-05-30)(Activision)(EU).png",
+            "Adventures of Rad Gravity, The (Europe).png",
+            "Adventures of Rad Gravity, The (USA).png",
+        ]
+        entries = [{"name": name, "type": "file"} for name in reversed(names)]
+        matches = self.match({"title": title}, entries)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["name"], sorted(names, key=str.casefold)[0])
+
+    def test_exact_rom_filename_is_preferred_over_tagged_variants(self):
+        title = "Adventures of Rad Gravity, The"
+        entries = [
+            {"name": title + " (USA).png", "type": "file"},
+            {"name": title + ".png", "type": "file"},
+            {"name": title + " [b2].png", "type": "file"},
+        ]
+        matches = self.match({"title": title}, entries)
+        self.assertEqual([entry["name"] for entry in matches], [title + ".png"])
+
+    def test_non_png_and_directory_entries_are_ignored(self):
+        entries = [
+            {"name": "Example Game.jpg", "type": "file"},
+            {"name": "Example Game.png", "type": "tree"},
+        ]
+        self.assertEqual(self.match({"title": "Example Game"}, entries), [])
 
 
 class ProviderBuildRecordsTests(unittest.TestCase):
