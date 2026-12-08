@@ -77,6 +77,17 @@ class GameArtworkInventoryTests(unittest.TestCase):
         self.assertEqual({row["ArtworkProvider"] for row in rows}, {"TheGamesDB"})
         self.assertEqual(len({row["ArtworkIdentity"] for row in rows}), 1)
 
+    def test_gog_approval_identity_is_shared_by_play_and_install_rows(self):
+        title = "Example Game"
+        rows = self.build([
+            {"id": "gog-play-example-game", "title": title, "category": "GOG",
+             "folder_path": str(self.roots["GOG"] / title), "launch_action": "PLAY"},
+            {"id": "gog-install-example-game", "title": title, "category": "GOG",
+             "folder_path": str(self.roots["GOG Offline Installer"] / title),
+             "launch_action": "INSTALL"},
+        ], self.roots, {"TheGamesDB|gog|example game"})
+        self.assertEqual({row["ArtworkStatus"] for row in rows}, {"APPROVED"})
+
     def test_rom_items_use_libretro_and_preserve_existing_rom_identity(self):
         folder = self.roots["ROMs"] / "PS2" / "Max Payne 3"
         rows = self.build([
