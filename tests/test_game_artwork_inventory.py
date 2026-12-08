@@ -145,6 +145,60 @@ class GameArtworkInventoryTests(unittest.TestCase):
 
 
 class ArtworkProviderFailureTests(unittest.TestCase):
+    def load_libretro_matcher(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "libretro_candidate_matches"
+        )
+
+        def normalize(value):
+            value = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold())
+            return re.sub(r"\\s+", " ", value).strip()
+
+        namespace = {
+            "Path": Path,
+            "re": re,
+            "artwork_provider_normalize_title": normalize,
+            "libretro_base_title": lambda value: normalize(
+                re.sub(r"\\([^)]*\\)|\\[[^]]*\\]", " ", str(value or ""))
+            ),
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        return namespace["libretro_candidate_matches"]
+
+    def test_libretro_stages_only_one_of_duplicate_rom_dump_variants(self):
+        matcher = self.load_libretro_matcher()
+        title = "Adventures of Rad Gravity, The"
+        filenames = [
+            f"{title} (1990-12)(Activision)(US).png",
+            f"{title} (1990-12)(Activision)(US)[b2].png",
+            f"{title} (1990-12)(Activision)(US)[b3].png",
+            f"{title} (1990-12)(Activision)(US)[b4].png",
+            f"{title} (1990-12)(Activision)(US)[b].png",
+            f"{title} (1990-12)(Activision)(US)[h Vimm][iNES title].png",
+            f"{title} (1990-12)(Activision)(US)[h][b4][iNES title].png",
+            f"{title} (1990-12)(Activision)(US)[h][iNES title].png",
+            f"{title} (1990-12)(Activision)(US)[tr pl].png",
+            f"{title} (1991-05-30)(Activision)(EU).png",
+            f"{title} (Europe).png",
+            f"{title} (USA).png",
+        ]
+        entries = [{"name": name, "type": "file"} for name in filenames]
+        matches = matcher({"title": title}, entries)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["name"], sorted(filenames, key=str.casefold)[0])
+
+    def test_libretro_prefers_exact_canonical_filename_over_tagged_variants(self):
+        matcher = self.load_libretro_matcher()
+        title = "Adventures of Rad Gravity, The"
+        entries = [
+            {"name": f"{title} (USA).png", "type": "file"},
+            {"name": f"{title}.png", "type": "file"},
+            {"name": f"{title} (Europe).png", "type": "file"},
+        ]
+        self.assertEqual(matcher({"title": title}, entries), [entries[1]])
+
     def test_libretro_uses_only_real_directory_entries(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
