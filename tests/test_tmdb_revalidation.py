@@ -441,11 +441,13 @@ class AdditionalArtworkProviderMatchingTests(unittest.TestCase):
         normalize = self.helpers["artwork_provider_normalize_title"]
         self.assertEqual(normalize("Pokémon: Red Version"), normalize("Pokemon Red Version"))
 
-    def test_game_fetch_routes_xbox_and_supported_roms_to_separate_providers(self):
+    def test_inventory_routes_xbox_roms_and_pc_to_specialist_providers(self):
         source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
-        self.assertIn('"x360db" if str(item.get("system", "")).casefold() == "xbox 360"', source)
-        self.assertIn('else "Libretro" if str(item.get("system", "")) in LIBRETRO_SYSTEM_REPOS', source)
-        self.assertIn('else "TheGamesDB"', source)
+        self.assertIn('if source == "Xbox 360" or system.casefold() == "xbox 360":', source)
+        self.assertIn('if source == "ROMs" and system in LIBRETRO_SYSTEM_REPOS:', source)
+        self.assertIn('return "TheGamesDB"', source)
+        self.assertIn("game_artwork_inventory_records(", source)
+        self.assertIn("game_artwork_inventory_write(GAME_ARTWORK_INVENTORY_FILE, inventory)", source)
 
     def test_music_is_not_added_to_libretro_or_x360db_scan(self):
         source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
