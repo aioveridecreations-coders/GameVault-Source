@@ -206,8 +206,11 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         libretro_end = source.index("\ndef x360db_fetch_and_stage(", libretro_start)
         libretro_source = source[libretro_start:libretro_end]
         self.assertIn("Libretro GitHub artwork index request failed", libretro_source)
-        self.assertIn("api.github.com/repos/libretro-thumbnails/", libretro_source)
-        self.assertIn("raw.githubusercontent.com/libretro-thumbnails/", libretro_source)
+        index_start = source.index("def libretro_boxart_index(")
+        index_end = source.index("\ndef libretro_candidate_matches(", index_start)
+        index_source = source[index_start:index_end]
+        self.assertIn("api.github.com/repos/libretro-thumbnails/", index_source)
+        self.assertIn("raw.githubusercontent.com/libretro-thumbnails/", index_source)
 
 if __name__ == "__main__":
     unittest.main()
