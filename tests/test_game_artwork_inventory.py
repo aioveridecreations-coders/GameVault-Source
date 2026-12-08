@@ -201,5 +201,17 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         self.assertIn('provider_approved_record("Web Search", item)', source)
         self.assertIn('provider_set_review_decision(provider, candidate, decision, reason)', source)
 
+
+    def test_tgdb_and_libretro_network_failures_include_exception_details(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tgdb_start = source.index("def tgdb_search_and_stage(")
+        tgdb_end = source.index("\ndef tgdb_set_review_decision(", tgdb_start)
+        tgdb_source = source[tgdb_start:tgdb_end]
+        self.assertIn("TheGamesDB image download failed for", tgdb_source)
+        libretro_start = source.index("def libretro_fetch_and_stage(")
+        libretro_end = source.index("\ndef x360db_fetch_and_stage(", libretro_start)
+        libretro_source = source[libretro_start:libretro_end]
+        self.assertIn("Libretro CDN directory request failed", libretro_source)
+
 if __name__ == "__main__":
     unittest.main()
