@@ -2013,71 +2013,79 @@ def game_artwork_inventory_update(path, item_id, status, game_ids=None):
 
 
 def tgdb_scan_allowed_game_targets():
-    """Build and consume the CSV inventory for the six approved game sources."""
+    """Discover known catalogue identities from the six approved roots only."""
     targets = {}
-    allowed = (
-        (HDD_GAMES / "Amazon Games", "Amazon"),
-        (HDD_GAMES / "Emulation", "Emulation"),
-        (HDD_GAMES / "GOG", "GOG"),
-        (HDD_GAMES / "GOG Offline Installer", "GOG Offline Installer"),
-    )
+    roots = game_artwork_inventory_roots()
 
-    def ignored_path(path: Path, root: Path) -> bool:
-        try:
-            parts = path.relative_to(root).parts
-        except Exception:
-            return True
-        return any(
-            part.startswith("_") or part.startswith(".")
-            or part.lower() in {"system volume information", "$recycle.bin"}
-            for part in parts
-        )
+    amazon_root = roots["Amazon"]
+    if amazon_root.is_dir():
+        container = amazon_root / "Library" if (amazon_root / "Library").is_dir() else amazon_root
+        for folder in sorted(container.iterdir(), key=lambda path: path.name.casefold()):
+            if not folder.is_dir() or is_ignored_folder(folder):
+                continue
+            title = folder.name.strip()
+            slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-") or "game"
+            item = {
+                "id": f"amz-{slug}", "kind": "game", "title": title,
+                "category": "Amazon", "folder_path": str(folder),
+                "source_path": str(folder), "launch_action": "PLAY",
+            }
+            targets[(item["id"], str(folder))] = item
 
-    for root, category in allowed:
+    for root_name, prefix, action in (
+        ("GOG", "gog", "PLAY"),
+        ("GOG Offline Installer", "gogi", "INSTALL"),
+    ):
+        root = roots[root_name]
         if not root.is_dir():
             continue
-        if category == "Emulation":
-            for item in scan_emulation_game_targets():
-                targets[(item["id"], str(item.get("source_path", "")))] = dict(item)
-            continue
-
-        container = root / "Library" if category == "Amazon" and (root / "Library").is_dir() else root
-        for top_folder in sorted(container.iterdir(), key=lambda path: path.name.casefold()):
-            if not top_folder.is_dir() or ignored_path(top_folder, root):
+        for folder in sorted(root.iterdir(), key=lambda path: path.name.casefold()):
+            if not folder.is_dir() or is_ignored_folder(folder):
                 continue
-            title = top_folder.name.replace(" Offline Installer", "").strip()
+            title = folder.name.replace(" Offline Installer", "").strip()
             if not title:
                 continue
-            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
-            prefix = "amz" if category == "Amazon" else "gogi" if category == "GOG Offline Installer" else "gog"
-            item_id = f"{prefix}-{slug}"
-            targets[(item_id, str(top_folder))] = {
-                "id": item_id, "kind": "game", "title": title,
-                "category": category, "folder_path": str(top_folder),
-                "source_path": str(top_folder),
+            slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-") or "game"
+            item = {
+                "id": f"{prefix}-{slug}", "kind": "game", "title": title,
+                "category": "GOG", "folder_path": str(folder),
+                "source_path": str(folder), "launch_action": action,
             }
+            targets[(item["id"], str(folder))] = item
 
-    simpsons_dir = HDD_EMU / "The Simpsons Hit and Run"
-    if not simpsons_dir.exists():
-        simpsons_dir = HDD_GAMES / "The Simpsons Hit and Run"
-    if simpsons_dir.is_dir():
+    roms_root = roots["ROMs"]
+    if roms_root.is_dir():
+        for item in scan_emulation_game_targets():
+            path = str(item.get("source_path") or item.get("folder_path") or "")
+            try:
+                Path(path).resolve().relative_to(roms_root.resolve())
+                targets[(item["id"], path)] = dict(item)
+            except Exception:
+                pass
+
+    for item in scan_emulation_game_targets():
+        if str(item.get("system", "")).casefold() == "xbox 360":
+            path = str(item.get("source_path") or item.get("folder_path") or "")
+            targets[(item["id"], path)] = dict(item)
+
+    simpsons_root = roots["The Simpsons Hit and Run"]
+    if simpsons_root.is_dir():
         item = {
             "id": "pc-simpsons-hit-and-run", "kind": "game",
             "title": "The Simpsons: Hit & Run", "category": "PC Mod",
-            "folder_path": str(simpsons_dir), "source_path": str(simpsons_dir),
+            "folder_path": str(simpsons_root), "source_path": str(simpsons_root),
+            "launch_action": "PLAY",
         }
-        targets[(item["id"], str(simpsons_dir))] = item
+        targets[(item["id"], str(simpsons_root))] = item
 
-    target_list = sorted(
+    return sorted(
         targets.values(),
-        key=lambda item: (str(item.get("category", "")), item["title"].casefold(), str(item.get("source_path", ""))),
+        key=lambda item: (
+            str(item.get("category", "")).casefold(),
+            str(item.get("title", "")).casefold(),
+            str(item.get("source_path", "")).casefold(),
+        ),
     )
-    if not write_game_artwork_inventory(GAME_ARTWORK_INVENTORY_FILE, target_list):
-        raise RuntimeError(f"Could not safely write game artwork inventory: {GAME_ARTWORK_INVENTORY_FILE}")
-    inventory_targets = read_game_artwork_inventory(GAME_ARTWORK_INVENTORY_FILE)
-    if inventory_targets is None:
-        raise RuntimeError("Game artwork inventory could not be read after writing.")
-    return inventory_targets
 
 def tgdb_game_target_breakdown(targets):
     """Count scan targets by storefront and individual emulation system."""
