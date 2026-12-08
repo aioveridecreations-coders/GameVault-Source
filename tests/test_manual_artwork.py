@@ -121,7 +121,11 @@ class ManualArtworkTests(unittest.TestCase):
         first = Path(self.temp.name) / "first.png"
         second = Path(self.temp.name) / "second.png"
         shutil.copy2(self.image, first)
-        image_two = Image.new("RGB", (96, 96), (240, 10, 20))
+        image_two = Image.new("RGB", (96, 96))
+        image_two.putdata([
+            ((x * 13 + y * 9 + 31) % 256, (x * 7 + y * 23 + 17) % 256, (x * 19 + y * 5 + 43) % 256)
+            for y in range(96) for x in range(96)
+        ])
         image_two.save(second, format="PNG")
         self.assertTrue(h["manual_artwork_set"](self.item, first))
         first_path = h["manual_artwork_path"](self.item)
