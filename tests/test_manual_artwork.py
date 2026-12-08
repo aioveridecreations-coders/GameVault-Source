@@ -134,6 +134,20 @@ class ManualArtworkTests(unittest.TestCase):
         self.assertTrue(h["manual_artwork_restore_previous"](self.item))
         self.assertEqual(h["manual_artwork_path"](self.item), first_path)
 
+    def test_right_click_actions_cover_posters_but_not_music(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('self.canvas.bind("<Button-3>", self._on_canvas_right_click)', source)
+        self.assertIn('label="Change Artwork..."', source)
+        self.assertIn('label="Mark Current Artwork Incorrect"', source)
+        self.assertIn('label="Retry Artwork Fetch"', source)
+        self.assertIn('label="Restore Previous Artwork"', source)
+        self.assertIn('self.artwork_hitboxes.append((px, py, px + poster_w, py + poster_h, item))', source)
+        self.assertIn('if self.active_filter == "MUSIC":', source)
+        music_branch = source.index('if item.get("media_type") == "MUSIC":')
+        manual_branch = source.index("manual_path = manual_artwork_path(item)")
+        self.assertLess(music_branch, manual_branch)
+        self.assertIn("if manual_artwork_is_selected(item):", source)
+
     def test_clearing_rejection_removes_stale_rejected_state(self):
         h = self.helpers
         self.assertTrue(h["manual_artwork_reject"](self.item))
