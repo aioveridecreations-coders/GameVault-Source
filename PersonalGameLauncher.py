@@ -721,6 +721,8 @@ TGDB_API_BASE = "https://api.thegamesdb.net/v1.1"
 TGDB_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "TheGamesDB"
 TGDB_REVIEW_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Reviews"
 TGDB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "TheGamesDB-Artwork-Candidates.csv"
+GAME_ARTWORK_INVENTORY_FILE = TGDB_REVIEW_DIR / "Game-Artwork-Inventory.csv"
+GAME_ARTWORK_INVENTORY_FIELDS = ("GameVaultItemID", "GameTitle", "FullPath", "Source", "Platform", "Provider", "ArtworkStatus", "ArtworkKey")
 TGDB_REVIEW_FIELDS = (
     "GameVaultItemID", "MediaType", "GameVaultTitle", "GameVaultCategory",
     "SearchTitle", "PlatformID", "TheGamesDBGameID", "CandidateTitle",
@@ -1879,6 +1881,102 @@ def copy_artwork_to_cache(source_path: Path, dest_path: Path) -> bool:
                 temp_path.unlink(missing_ok=True)
             except Exception:
                 pass
+
+
+def game_artwork_inventory_source(item):
+    raw_path = str(item.get("source_path") or item.get("folder_path") or item.get("rom_path") or item.get("play_dir") or "").replace("\\", "/")
+    parts = [part.casefold() for part in raw_path.split("/") if part]
+    if "amazon games" in parts:
+        return "Amazon Games"
+    if "gog offline installer" in parts:
+        return "GOG Offline Installer"
+    if "gog" in parts:
+        return "GOG"
+    if "xbox 360 iso" in parts:
+        return "Xbox 360"
+    if "the simpsons hit and run" in parts:
+        return "The Simpsons Hit and Run"
+    if "roms" in parts:
+        return "ROMs"
+    return ""
+
+
+def game_artwork_inventory_provider(item, source=""):
+    system = str(item.get("system", "") or "").strip()
+    if source == "Xbox 360" or system.casefold() == "xbox 360":
+        return "x360db"
+    if system in LIBRETRO_SYSTEM_REPOS:
+        return "Libretro"
+    if source in ("Amazon Games", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):
+        return "TheGamesDB"
+    return ""
+
+
+def game_artwork_inventory_records(targets):
+    records = []
+    seen = set()
+    for item in targets:
+        if not isinstance(item, dict) or item.get("kind", "game") != "game":
+            continue
+        item_id = str(item.get("id", "") or "").strip()
+        title = str(item.get("title", "") or "").strip()
+        full_path = str(item.get("source_path") or item.get("folder_path") or item.get("rom_path") or item.get("play_dir") or "").strip()
+        source = game_artwork_inventory_source(item)
+        provider = game_artwork_inventory_provider(item, source)
+        if not item_id or not title or not full_path or not source or not provider:
+            continue
+        identity = (item_id, full_path.casefold())
+        if identity in seen:
+            continue
+        seen.add(identity)
+        artwork_key = str(item.get("artwork_key", "") or "").strip()
+        if not artwork_key:
+            artwork_key = provider + ":" + artwork_provider_normalize_title(title)
+        records.append({
+            "GameVaultItemID": item_id,
+            "GameTitle": title,
+            "FullPath": full_path,
+            "Source": source,
+            "Platform": str(item.get("system", "") or item.get("category", "") or ""),
+            "Provider": provider,
+            "ArtworkStatus": "PENDING",
+            "ArtworkKey": artwork_key,
+        })
+    records.sort(key=lambda row: (row["Source"].casefold(), row["Platform"].casefold(), row["GameTitle"].casefold(), row["FullPath"].casefold()))
+    return records
+
+
+def write_game_artwork_inventory(path, targets):
+    records = game_artwork_inventory_records(targets)
+    return tgdb_write_csv_atomic(path, records, GAME_ARTWORK_INVENTORY_FIELDS)
+
+
+def read_game_artwork_inventory(path):
+    try:
+        with Path(path).open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            if tuple(reader.fieldnames or ()) != tuple(GAME_ARTWORK_INVENTORY_FIELDS):
+                return None
+            rows = [dict(row) for row in reader]
+    except Exception:
+        return None
+    targets = []
+    allowed_sources = ("Amazon Games", "GOG", "GOG Offline Installer", "ROMs", "The Simpsons Hit and Run", "Xbox 360")
+    for row in rows:
+        if row.get("Provider") not in ("TheGamesDB", "Libretro", "x360db") or row.get("Source") not in allowed_sources:
+            continue
+        targets.append({
+            "id": row.get("GameVaultItemID", ""),
+            "kind": "game",
+            "title": row.get("GameTitle", ""),
+            "category": row.get("Source", ""),
+            "system": row.get("Platform", ""),
+            "source_path": row.get("FullPath", ""),
+            "folder_path": row.get("FullPath", ""),
+            "provider": row.get("Provider", ""),
+            "artwork_key": row.get("ArtworkKey", ""),
+        })
+    return targets
 
 
 def tgdb_scan_allowed_game_targets():
