@@ -4963,7 +4963,7 @@ class PortableStorefrontHub(ctk.CTk):
 
     def _fetch_game_artwork_worker(self):
         scanned = matched = staged = no_results = download_errors = api_errors = 0
-        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0}
+        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0, "Web Search": 0}
         try:
             requested_targets = self._pending_game_artwork_targets
             self._pending_game_artwork_targets = None
@@ -4971,6 +4971,7 @@ class PortableStorefrontHub(ctk.CTk):
             approved_ids = set()
             for approval_path in (
                 TGDB_APPROVAL_FILE, LIBRETRO_APPROVAL_FILE, X360DB_APPROVAL_FILE,
+                WEB_SEARCH_APPROVAL_FILE,
             ):
                 if approval_path.is_file():
                     try:
@@ -5043,6 +5044,20 @@ class PortableStorefrontHub(ctk.CTk):
                 provider_counts[provider] += 1
 
                 if provider == "TheGamesDB":
+                    web_approved = provider_approved_record("Web Search", item)
+                    if web_approved is not None:
+                        web_image = provider_candidate_path("Web Search", web_approved)
+                        restored = tgdb_valid_image(HDD_ART / f"{item['id']}.jpg") or (
+                            web_image is not None and copy_artwork_to_cache(
+                                web_image, HDD_ART / f"{item['id']}.jpg"
+                            )
+                        )
+                        if not restored:
+                            download_errors += 1
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED"
+                        )
+                        continue
                     approved_record = tgdb_approved_record(item)
                     if approved_record is not None:
                         restored = fetch_thegamesdb_approved_cover(
@@ -5056,6 +5071,17 @@ class PortableStorefrontHub(ctk.CTk):
                         )
                         continue
                     review_ok, review_rows = tgdb_read_review_records()
+                    web_review_ok, web_review_rows = provider_read_review_records("Web Search")
+                    if web_review_ok and any(
+                        str(row.get("GameVaultItemID", "")).strip() == item["id"]
+                        and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
+                        and provider_candidate_path("Web Search", row) is not None
+                        for row in web_review_rows
+                    ):
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING"
+                        )
+                        continue
                     if review_ok and any(
                         str(row.get("GameVaultItemID", "")).strip() == item["id"]
                         and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
@@ -5071,12 +5097,29 @@ class PortableStorefrontHub(ctk.CTk):
                     item_errors = []
                     status, found, saved, failed = tgdb_search_and_stage(item, item_errors)
                     scan_error_details.extend(item_errors)
+                    if status in ("EMPTY", "API_ERROR", "TOKEN_MISSING", "TOKEN_ERROR", "TOKEN_INVALID"):
+                        provider_counts["Web Search"] += 1
+                        web_errors = []
+                        web_status, web_found, web_saved = web_image_search_and_stage(item, web_errors)
+                        scan_error_details.extend(web_errors)
+                        found += web_found
+                        saved += web_saved
+                        if web_status == "CANDIDATES":
+                            status = "CANDIDATES"
+                        elif web_status == "DOWNLOAD_ERROR":
+                            status = "DOWNLOAD_ERROR"
+                            failed += 1
+                        elif web_status == "API_ERROR":
+                            api_errors += 1
                 else:
                     approved_record = provider_approved_record(provider, item)
                     if approved_record is not None:
                         cache_image = HDD_ART / f"{item['id']}.jpg"
-                        restored = tgdb_valid_image(cache_image) or artwork_provider_download(
-                            approved_record.get("ArtworkURL", ""), cache_image
+                        approved_image = provider_candidate_path(provider, approved_record)
+                        restored = tgdb_valid_image(cache_image) or (
+                            approved_image is not None and copy_artwork_to_cache(
+                                approved_image, cache_image
+                            )
                         )
                         if not restored:
                             download_errors += 1
@@ -5149,7 +5192,8 @@ class PortableStorefrontHub(ctk.CTk):
                 f"Provider workload:\\n"
                 f"  TheGamesDB: {provider_counts['TheGamesDB']}\\n"
                 f"  Libretro: {provider_counts['Libretro']}\\n"
-                f"  x360db: {provider_counts['x360db']}\\n\\n"
+                f"  x360db: {provider_counts['x360db']}\\n"
+                f"  Web Image Search fallback: {provider_counts['Web Search']}\\n\\n"
                 + ("Recent error details:\\n" + "\\n".join(f"  • {entry}" for entry in scan_error_details[:8]) + "\\n\\n" if scan_error_details else "")
                 + "Review candidates before selecting."
             )
