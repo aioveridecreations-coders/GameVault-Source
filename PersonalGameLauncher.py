@@ -279,7 +279,7 @@ def rom_clean_title(value: str) -> str:
         title = region_pattern.sub("", title).strip()
     title = re.sub(r"[\[\]]", " ", title)
     title = re.sub(r"\s+", " ", title)
-    return title.strip(" ._-")
+    return title.strip()
 
 
 def rom_group_key(path: Path) -> str:
