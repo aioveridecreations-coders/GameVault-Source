@@ -479,7 +479,7 @@ class AdditionalArtworkProviderMatchingTests(unittest.TestCase):
 
     def test_music_is_not_added_to_libretro_or_x360db_scan(self):
         source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
-        worker_start = source.index("    def _fetch_game_artwork_worker(self):")
+        worker_start = source.index("    def _fetch_game_artwork_worker(self, group=None):")
         worker_end = source.index("    def start_fetch_media_artwork(self):", worker_start)
         worker = source[worker_start:worker_end]
         self.assertIn("tgdb_scan_allowed_game_targets()", worker)
