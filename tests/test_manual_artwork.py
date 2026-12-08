@@ -42,7 +42,7 @@ def write_test_png(path, seed=0):
         rows.append(bytes(row))
     raw = b"".join(rows)
     payload = (
-        b"\\x89PNG\\r\\n\\x1a\\n"
+        b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(raw))
         + chunk(b"IEND", b"")
