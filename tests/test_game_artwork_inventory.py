@@ -11,6 +11,7 @@ HELPERS = {
     "game_artwork_inventory_source",
     "game_artwork_inventory_provider",
     "game_artwork_inventory_records",
+    "game_artwork_inventory_filter_group",
 }
 
 
@@ -298,6 +299,41 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         self.assertIn("self._artwork_stop_event.set()", stop_method)
         self.assertNotIn("unlink(", stop_method)
         self.assertNotIn("rmtree(", stop_method)
+
+    def test_fetch_menu_groups_filter_only_their_approved_sources(self):
+        filter_group = load_inventory_builder()
+        rows = [
+            {"Source": source, "GameVaultItemID": source}
+            for source in (
+                "Amazon", "GOG", "GOG Offline Installer",
+                "The Simpsons Hit and Run", "ROMs", "Xbox 360",
+            )
+        ]
+        self.assertEqual(
+            {row["Source"] for row in filter_group(rows, "PC")},
+            {"Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"},
+        )
+        self.assertEqual(
+            [row["Source"] for row in filter_group(rows, "ROMs")],
+            ["ROMs"],
+        )
+        self.assertEqual(
+            [row["Source"] for row in filter_group(rows, "Xbox 360")],
+            ["Xbox 360"],
+        )
+        self.assertEqual(filter_group(rows, None), rows)
+        with self.assertRaises(ValueError):
+            filter_group(rows, "Movies")
+
+    def test_game_artwork_menu_has_only_the_three_requested_choices(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('menu.add_command(label="PC"', source)
+        self.assertIn('menu.add_command(label="ROMs"', source)
+        self.assertIn('menu.add_command(label="Xbox 360"', source)
+        self.assertIn("inventory_rows = game_artwork_inventory_filter_group(inventory_rows, group)", source)
+        self.assertIn("args=(group,)", source)
+        self.assertIn("command=self.show_game_artwork_menu", source)
+
 
 if __name__ == "__main__":
     unittest.main()
