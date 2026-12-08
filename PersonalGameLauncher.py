@@ -130,6 +130,7 @@ VLC_EXE = HDD_MEDIA / "VLC" / "vlc.exe"
 HOST_BASE = Path("D:/Games") if Path("D:/").exists() else Path("C:/Games")
 HOST_GOG_INSTALL = HOST_BASE / "GOG"
 STATE_FILE = HDD_GAMES / "_gamevault_portable_state.json"
+GAME_CATALOG_FILE = HDD_GAMES / "_GameVault" / "Catalog" / "Game-Catalogue.json"
 
 USER_PROFILE = Path(os.environ.get("USERPROFILE", Path.home()))
 LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", USER_PROFILE / "AppData" / "Local"))
@@ -242,6 +243,341 @@ IGNORE_EXES = {
 def is_ignored_folder(folder: Path) -> bool:
     name = folder.name
     return name.startswith("_") or name.startswith(".") or name.lower() in {"system volume information", "$recycle.bin"}
+
+
+
+
+ROM_COLLECTION_FOLDERS = {
+    "battletoads", "bomberman", "castlevania", "contra", "donkey kong",
+    "double dragon", "kunio-kun (mostly sports)", "mario", "mega man",
+    "ninja gaiden", "play this game two player!", "racing", "sports",
+    "tetris", "tmnt", "zapper", "zelda",
+}
+
+
+def rom_clean_title(value: str) -> str:
+    """Remove common ROM region, track, and disc suffixes without changing source files."""
+    title = str(value or "").strip()
+    title = re.sub(
+        r"(?i)\s*[\(\[]\s*(?:track|disc|disk|cd|part)\s*0*\d+[^)\]]*[\)\]]",
+        " ",
+        title,
+    )
+    title = re.sub(
+        r"(?i)[\s._-]+(?:track|disc|disk|cd|part)[\s._-]*0*\d+$",
+        "",
+        title,
+    )
+    region_pattern = re.compile(
+        r"(?i)\s*[\(\[]\s*(?:usa|u\.?s\.?a\.?|u|europe|eu|e|japan|jp|j|"
+        r"world|w|pal|ntsc|psn|en(?:\s*,\s*(?:fr|de|es|it|nl|pt|ja|ko|zh))+|"
+        r"rev(?:ision)?(?:\s+[a-z0-9.]+)?|v\d+(?:\.\d+)*)(?:[^)\]]*)[\)\]]\s*$"
+    )
+    previous = None
+    while previous != title:
+        previous = title
+        title = region_pattern.sub("", title).strip()
+    title = re.sub(r"[\[\]]", " ", title)
+    title = re.sub(r"\s+", " ", title)
+    return title.strip(" ._-")
+
+
+def rom_group_key(path: Path) -> str:
+    title = rom_clean_title(path.stem).casefold()
+    return re.sub(r"[^a-z0-9]+", " ", title).strip() or "__unnamed_game__"
+
+
+def rom_file_groups(files):
+    groups = {}
+    for path in sorted(files, key=lambda item: item.name.casefold()):
+        groups.setdefault(rom_group_key(path), []).append(path)
+    return list(groups.values())
+
+
+def rom_choose_primary_file(files) -> Path:
+    """Choose a launch descriptor, preferring CUE files and disc one."""
+    files = list(files)
+    cue_files = sorted(
+        (path for path in files if path.suffix.lower() == ".cue"),
+        key=lambda path: path.name.casefold(),
+    )
+    if cue_files:
+        return cue_files[0]
+
+    extension_priority = {
+        ".chd": 0, ".iso": 1, ".cso": 2, ".rvz": 3, ".gcz": 4,
+        ".wbfs": 5, ".wad": 6, ".zip": 7, ".7z": 8, ".nds": 9,
+        ".3ds": 10, ".n64": 11, ".z64": 12, ".v64": 13, ".sfc": 14,
+        ".smc": 15, ".nes": 16, ".gba": 17, ".gb": 18, ".gbc": 19,
+        ".md": 20, ".gen": 21, ".bin": 22, ".xex": 23,
+    }
+
+    def sort_key(path):
+        match = re.search(
+            r"(?i)\b(?:disc|disk|cd|part)[\s._-]*0*(\d+)\b",
+            path.stem,
+        )
+        disc_number = int(match.group(1)) if match else 0
+        return (
+            disc_number if disc_number else 0,
+            extension_priority.get(path.suffix.lower(), 99),
+            path.name.casefold(),
+        )
+
+    return sorted(files, key=sort_key)[0]
+
+
+def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
+    """Discover one entry per game folder or per ROM inside known collection folders."""
+    allowed_extensions = set(extensions or ROM_EXTENSIONS)
+    targets = {}
+
+    def ignored_rom_path(path):
+        if is_ignored_folder(path):
+            return True
+        try:
+            relative_parts = path.relative_to(system_root).parts
+        except Exception:
+            return True
+        lowered = [part.casefold() for part in relative_parts]
+        if "bios" in lowered:
+            return True
+        if system.casefold() == "psp" and lowered and lowered[0] == "psp":
+            return True
+        if any(part in {"saves", "savedata", "save data", "states", "state", "cheats"} for part in lowered):
+            return True
+        return False
+
+    def collect_rom_files(folder):
+        found = []
+        for current, directory_names, filenames in os.walk(folder):
+            current_path = Path(current)
+            directory_names[:] = sorted(
+                name for name in directory_names
+                if not ignored_rom_path(current_path / name)
+            )
+            for filename in filenames:
+                path = current_path / filename
+                if (
+                    not ignored_rom_path(path)
+                    and path.suffix.lower() in allowed_extensions
+                    and path.is_file()
+                ):
+                    found.append(path)
+        return sorted(found, key=lambda path: str(path).casefold())
+
+    def emit_game(title, files, game_folder):
+        title = str(title or "").strip()
+        if not title or not files:
+            return
+        primary = rom_choose_primary_file(files)
+        slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-") or "game"
+        prefix = "x360" if system.casefold() == "xbox 360" else f"emu-{system.casefold()}"
+        item_id = f"{prefix}-{slug}"
+        source_paths = sorted({str(path) for path in files}, key=str.casefold)
+        size_bytes = sum(path.stat().st_size for path in files if path.is_file())
+        item = {
+            "id": item_id,
+            "kind": "game",
+            "title": title,
+            "category": system,
+            "system": system,
+            "mode": "emu_hdd",
+            "rom_path": str(primary),
+            "rom_paths": source_paths,
+            "folder_path": str(game_folder),
+            "source_path": str(game_folder),
+            "source_paths": source_paths,
+            "launch_action": "PLAY",
+            "artwork_key": f"{system.casefold()}:{slug}",
+            "size_gb": round(size_bytes / (1024 ** 3), 2),
+        }
+        existing = targets.get(item_id)
+        if existing:
+            merged = sorted(
+                set(existing.get("rom_paths", [])) | set(source_paths),
+                key=str.casefold,
+            )
+            existing["rom_paths"] = merged
+            existing["source_paths"] = merged
+            existing["size_gb"] = round(
+                sum(Path(path).stat().st_size for path in merged if Path(path).is_file())
+                / (1024 ** 3),
+                2,
+            )
+        else:
+            targets[item_id] = item
+
+    def emit_collection_files(files, folder):
+        for group in rom_file_groups(files):
+            primary = rom_choose_primary_file(group)
+            title = rom_clean_title(primary.stem)
+            emit_game(title, group, folder)
+
+    def walk(folder, is_root=False):
+        if not is_root and ignored_rom_path(folder):
+            return
+
+        immediate_files = [
+            path for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold())
+            if path.is_file()
+            and not ignored_rom_path(path)
+            and path.suffix.lower() in allowed_extensions
+        ]
+        child_dirs = [
+            path for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold())
+            if path.is_dir() and not ignored_rom_path(path)
+        ]
+
+        if is_root:
+            if immediate_files:
+                emit_collection_files(immediate_files, folder)
+            for child in child_dirs:
+                walk(child)
+            return
+
+        collection_folder = folder.name.casefold() in ROM_COLLECTION_FOLDERS
+        all_files = collect_rom_files(folder)
+        groups = rom_file_groups(all_files)
+
+        # A normal game folder with one logical ROM group is one game, even when
+        # that group contains multiple discs or tracks in nested subfolders.
+        disc_subfolders_only = bool(child_dirs) and all(
+            re.match(r"(?i)^(?:disc|disk|cd|part)[\s._-]*\d+$", child.name)
+            for child in child_dirs
+        )
+        can_be_game_folder = bool(immediate_files) or disc_subfolders_only
+        if groups and len(groups) == 1 and not collection_folder and can_be_game_folder:
+            group = groups[0]
+            cue_files = [path for path in group if path.suffix.lower() == ".cue"]
+            # The CUE title is the best source for multi-track games and corrects
+            # folder typos; otherwise the deliberately named game folder wins.
+            title = rom_clean_title(cue_files[0].stem) if cue_files else folder.name
+            emit_game(title or folder.name, group, folder)
+            return
+
+        if groups and len(groups) > 1 and not collection_folder and can_be_game_folder:
+            emit_collection_files(all_files, folder)
+            return
+
+        if immediate_files:
+            emit_collection_files(immediate_files, folder)
+        for child in child_dirs:
+            walk(child)
+
+    walk(system_root, is_root=True)
+    return sorted(
+        targets.values(),
+        key=lambda item: (item["category"].casefold(), item["title"].casefold(), item["id"]),
+    )
+
+
+def scan_emulation_game_targets():
+    """Shared discovery source for the launcher catalogue and artwork search."""
+    targets = []
+    roms_root = HDD_EMU / "ROMs"
+    if roms_root.is_dir():
+        for system_root in sorted(roms_root.iterdir(), key=lambda path: path.name.casefold()):
+            if (
+                system_root.is_dir()
+                and system_root.name in EMULATOR_MAP
+                and not is_ignored_folder(system_root)
+            ):
+                targets.extend(scan_rom_system_directory(system_root, system_root.name))
+
+    xbox_root = HDD_EMU / "Xbox 360" / "Xbox 360 ISO"
+    if xbox_root.is_dir():
+        targets.extend(
+            scan_rom_system_directory(xbox_root, "Xbox 360", extensions={".iso", ".xex"})
+        )
+
+    unique = {}
+    for item in targets:
+        unique[item["id"]] = item
+    return sorted(
+        unique.values(),
+        key=lambda item: (item["category"].casefold(), item["title"].casefold(), item["id"]),
+    )
+
+
+def load_game_catalog_ids(path: Path):
+    """Return the previous catalogue IDs, or None when no valid baseline exists."""
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("schema_version") != 1 or not isinstance(payload.get("games"), list):
+            return None
+        return {
+            str(item.get("id", "")).strip()
+            for item in payload["games"]
+            if isinstance(item, dict) and str(item.get("id", "")).strip()
+        }
+    except Exception:
+        return None
+
+
+def write_game_catalog_snapshot(path: Path, drive_root: Path, items) -> bool:
+    """Persist a portable, reviewable master list without modifying game files."""
+    records = []
+    for item in items:
+        if item.get("kind") != "game":
+            continue
+        title = str(item.get("title", "")).strip()
+        item_id = str(item.get("id", "")).strip()
+        if not title or not item_id:
+            continue
+        category = str(item.get("category", "")).strip()
+        mode = str(item.get("mode", "")).strip()
+        source_paths = item.get("source_paths") or item.get("rom_paths") or []
+        if not source_paths:
+            source = (
+                item.get("source_path") or item.get("folder_path")
+                or item.get("rom_path") or item.get("play_dir") or ""
+            )
+            source_paths = [source] if source else []
+        artwork_key = str(item.get("artwork_key", "")).strip()
+        if not artwork_key:
+            slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
+            artwork_key = f"{category.casefold()}:{slug}"
+        records.append({
+            "id": item_id,
+            "title": title,
+            "category": category,
+            "system": str(item.get("system", "")).strip(),
+            "source_path": str(
+                item.get("source_path") or item.get("folder_path")
+                or item.get("rom_path") or item.get("play_dir") or ""
+            ),
+            "source_paths": sorted({str(value) for value in source_paths if value}),
+            "launch_action": str(
+                item.get("launch_action") or ("INSTALL" if mode == "install_host" else "PLAY")
+            ),
+            "artwork_key": artwork_key,
+        })
+    records.sort(key=lambda item: (item["category"].casefold(), item["title"].casefold(), item["id"]))
+    payload = {
+        "schema_version": 1,
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "drive_root": str(drive_root),
+        "game_count": len(records),
+        "games": records,
+    }
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+        return True
+    except Exception:
+        try:
+            temporary.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
 
 
 def get_folder_size_gb(folder: Path) -> float:
@@ -1483,7 +1819,7 @@ def copy_artwork_to_cache(source_path: Path, dest_path: Path) -> bool:
 
 
 def tgdb_scan_allowed_game_targets():
-    """Recursively discover game titles only beneath the four approved top-level folders."""
+    """Discover artwork targets from the same game identities used by the launcher."""
     targets = {}
     allowed = (
         (HDD_GAMES / "Amazon Games", "Amazon"),
@@ -1507,66 +1843,39 @@ def tgdb_scan_allowed_game_targets():
         if not root.is_dir():
             continue
         if category == "Emulation":
-            for rom in root.rglob("*"):
-                if not rom.is_file() or ignored_path(rom, root):
-                    continue
-                if rom.suffix.lower() not in ROM_EXTENSIONS:
-                    continue
-                if rom.suffix.lower() == ".bin" and rom.with_suffix(".cue").exists():
-                    continue
-                rel = rom.relative_to(root)
-                parts = rel.parts
-                system = ""
-                if len(parts) >= 2 and parts[0].casefold() == "xbox 360":
-                    system = "Xbox 360"
-                else:
-                    for part in parts[:-1]:
-                        if part in EMULATOR_MAP:
-                            system = part
-                            break
-                title = rom.stem.strip()
-                slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
-                item_id = (
-                    f"x360-{slug}" if system == "Xbox 360"
-                    else f"emu-{system.lower()}-{slug}" if system
-                    else f"emu-other-{slug}"
-                )
-                item = {
-                    "id": item_id, "kind": "game", "title": title,
-                    "category": system or "Emulation", "system": system,
-                    "rom_path": str(rom),
-                }
-                targets[item_id] = item
-        else:
-            container = root / "Library" if category == "Amazon" and (root / "Library").is_dir() else root
-            # The first directory below the allowed library root is the game identity.
-            # Walk recursively beneath it so nested install layouts are covered without
-            # treating every internal folder as a separate game.
-            for top_folder in sorted(container.iterdir()):
-                if not top_folder.is_dir() or ignored_path(top_folder, root):
-                    continue
-                nested_dirs = [
-                    path for path in top_folder.rglob("*")
-                    if path.is_dir() and not ignored_path(path, root)
-                ]
-                # Traverse descendants deliberately; skip this game if the tree is unreadable.
-                try:
-                    for _nested in nested_dirs:
-                        pass
-                except Exception:
-                    continue
-                title = top_folder.name.replace(" Offline Installer", "").strip()
-                if not title:
-                    continue
-                slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
-                prefix = "amz" if category == "Amazon" else "gog"
-                item_id = f"{prefix}-{slug}"
-                targets[item_id] = {
-                    "id": item_id, "kind": "game", "title": title,
-                    "category": category, "folder_path": str(top_folder),
-                }
-    return sorted(targets.values(), key=lambda item: (item["category"], item["title"].casefold()))
+            for item in scan_emulation_game_targets():
+                targets[item["id"]] = dict(item)
+            continue
 
+        container = root / "Library" if category == "Amazon" and (root / "Library").is_dir() else root
+        for top_folder in sorted(container.iterdir(), key=lambda path: path.name.casefold()):
+            if not top_folder.is_dir() or ignored_path(top_folder, root):
+                continue
+            title = top_folder.name.replace(" Offline Installer", "").strip()
+            if not title:
+                continue
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "game"
+            item_id = f"{'amz' if category == 'Amazon' else 'gog'}-{slug}"
+            targets[item_id] = {
+                "id": item_id, "kind": "game", "title": title,
+                "category": category, "folder_path": str(top_folder),
+                "source_path": str(top_folder),
+            }
+
+    simpsons_dir = HDD_EMU / "The Simpsons Hit and Run"
+    if not simpsons_dir.exists():
+        simpsons_dir = HDD_GAMES / "The Simpsons Hit and Run"
+    if simpsons_dir.is_dir():
+        targets["pc-simpsons-hit-and-run"] = {
+            "id": "pc-simpsons-hit-and-run",
+            "kind": "game",
+            "title": "The Simpsons: Hit & Run",
+            "category": "PC Mod",
+            "folder_path": str(simpsons_dir),
+            "source_path": str(simpsons_dir),
+        }
+
+    return sorted(targets.values(), key=lambda item: (item["category"], item["title"].casefold()))
 
 def tgdb_game_target_breakdown(targets):
     """Count scan targets by storefront and individual emulation system."""
@@ -3218,7 +3527,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.count_badge.pack(side="left", padx=12, pady=(6, 0))
 
         ctk.CTkButton(
-            topbar, text="↻ Rescan", width=80, height=34, fg_color="#27272a", hover_color="#3f3f46", command=self.rescan_all
+            topbar, text="↻ Scan Library", width=116, height=34, fg_color="#27272a", hover_color="#3f3f46", command=self.rescan_all
         ).pack(side="right", padx=(8, 0))
 
         self.search_var = ctk.StringVar()
@@ -3559,17 +3868,74 @@ class PortableStorefrontHub(ctk.CTk):
         self.apply_filter_and_draw()
 
     def rescan_all(self):
+        previous_ids = load_game_catalog_ids(GAME_CATALOG_FILE)
         self.photo_cache.clear()
         self.catalog = self.build_full_catalog()
+        game_items = [item for item in self.catalog if item.get("kind") == "game"]
+        catalogue_saved = write_game_catalog_snapshot(
+            GAME_CATALOG_FILE, HDD_ROOT, game_items
+        )
+        newly_detected = (
+            [item for item in game_items if item.get("id") not in previous_ids]
+            if previous_ids is not None else []
+        )
         self.music_groups = self.build_music_groups()
         self.populate_quick_launch()
-        games_cnt = sum(1 for i in self.catalog if i["kind"] == "game")
+        games_cnt = len(game_items)
         songs_cnt = sum(1 for i in self.catalog if i.get("media_type") == "MUSIC")
-        self.set_status(
-            f"Library loaded: {games_cnt} games • {songs_cnt} music tracks from {HDD_ROOT} "
-            "(music artwork is embedded in tags; music is never scanned or fetched for artwork)"
+        status = (
+            f"Library loaded: {games_cnt} games • {songs_cnt} music tracks from {HDD_ROOT}"
         )
+        if not catalogue_saved:
+            status += " • Master catalogue could not be saved"
+        elif previous_ids is None:
+            status += " • Master catalogue baseline created"
+        elif newly_detected:
+            status += f" • {len(newly_detected)} new game(s) detected; artwork search queued"
+        status += (
+            " (music artwork is embedded in tags; music is never scanned or fetched for artwork)"
+        )
+        self.set_status(status)
         self.apply_filter_and_draw()
+        if newly_detected and catalogue_saved:
+            self.after(
+                350,
+                lambda discovered=[dict(item) for item in newly_detected]:
+                    self._auto_fetch_new_game_artwork(discovered),
+            )
+
+    def _auto_fetch_new_game_artwork(self, newly_detected):
+        if not newly_detected:
+            return
+        if self.art_job_active:
+            pending = getattr(self, "_deferred_new_game_artwork", [])
+            merged = {item.get("id"): item for item in pending if item.get("id")}
+            merged.update({
+                item.get("id"): item for item in newly_detected if item.get("id")
+            })
+            self._deferred_new_game_artwork = list(merged.values())
+            return
+
+        target_by_id = {
+            item.get("id"): item
+            for item in tgdb_scan_allowed_game_targets()
+            if item.get("id")
+        }
+        new_ids = {item.get("id") for item in newly_detected}
+        targets = [
+            target_by_id[item_id]
+            for item_id in sorted(new_ids)
+            if item_id in target_by_id
+        ]
+        if not targets:
+            self.set_status(
+                f"Detected {len(new_ids)} new game(s); no supported artwork target was found."
+            )
+            return
+        self.set_status(
+            f"Automatically searching artwork for {len(targets)} newly discovered game(s)..."
+        )
+        self.start_fetch_game_artwork(targets=targets, automatic=True)
 
     def populate_quick_launch(self):
         for w in self.quick_frame.winfo_children():
@@ -4169,12 +4535,16 @@ class PortableStorefrontHub(ctk.CTk):
             self.after(0, self.refresh_review_artwork)
             self.after(0, self.schedule_redraw)
 
-    def start_fetch_game_artwork(self):
+    def start_fetch_game_artwork(self, targets=None, automatic=False):
         if self.art_job_active:
             return
+        self._pending_game_artwork_targets = list(targets) if targets is not None else None
+        self._game_artwork_automatic = bool(automatic)
         self._set_artwork_job_buttons(True, "TheGamesDB")
         self.set_status(
-            "Starting TheGamesDB game-artwork scan • Games folders only • Music is excluded"
+            "Starting artwork search for newly discovered games..."
+            if automatic
+            else "Starting TheGamesDB game-artwork scan • Games folders only • Music is excluded"
         )
         threading.Thread(target=self._fetch_game_artwork_worker, daemon=True).start()
 
@@ -4182,7 +4552,10 @@ class PortableStorefrontHub(ctk.CTk):
         scanned = matched = staged = no_results = download_errors = api_errors = 0
         provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0}
         try:
-            targets = tgdb_scan_allowed_game_targets()
+            targets = self._pending_game_artwork_targets
+            self._pending_game_artwork_targets = None
+            if targets is None:
+                targets = tgdb_scan_allowed_game_targets()
             scanned = len(targets)
             target_breakdown = tgdb_game_target_breakdown(targets)
             for index, item in enumerate(targets, 1):
@@ -4264,6 +4637,14 @@ class PortableStorefrontHub(ctk.CTk):
             self.after(0, lambda: self._set_artwork_job_buttons(False))
             self.after(0, self.refresh_review_artwork)
             self.after(0, self.schedule_redraw)
+            deferred = getattr(self, "_deferred_new_game_artwork", [])
+            self._deferred_new_game_artwork = []
+            if deferred:
+                self.after(
+                    350,
+                    lambda discovered=[dict(item) for item in deferred]:
+                        self._auto_fetch_new_game_artwork(discovered),
+                )
 
     def start_fetch_media_artwork(self):
         if self.art_job_active:
@@ -4492,40 +4873,8 @@ class PortableStorefrontHub(ctk.CTk):
                 "size_gb": get_folder_size_gb(simpsons_dir),
             })
 
-        x360_dir = HDD_EMU / "Xbox 360" / "Xbox 360 ISO"
-        if x360_dir.exists():
-            for rom in sorted(x360_dir.rglob("*")):
-                if rom.is_file() and rom.suffix.lower() in {".iso", ".xex"}:
-                    items.append({
-                        "id": f"x360-{re.sub(r'[^a-z0-9]+', '-', rom.stem.lower()).strip('-')}",
-                        "kind": "game",
-                        "title": rom.stem,
-                        "category": "Xbox 360",
-                        "mode": "emu_hdd",
-                        "system": "Xbox 360",
-                        "rom_path": str(rom),
-                        "size_gb": round(rom.stat().st_size / (1024 ** 3), 2),
-                    })
-
-        roms_root = HDD_EMU / "ROMs"
-        if roms_root.exists():
-            for sys_folder in sorted(roms_root.iterdir()):
-                if sys_folder.is_dir() and sys_folder.name in EMULATOR_MAP:
-                    sys_name = sys_folder.name
-                    for rom in sorted(sys_folder.iterdir()):
-                        if rom.is_file() and rom.suffix.lower() in ROM_EXTENSIONS:
-                            if rom.suffix.lower() == ".bin" and rom.with_suffix(".cue").exists():
-                                continue
-                            items.append({
-                                "id": f"emu-{sys_name.lower()}-{re.sub(r'[^a-z0-9]+', '-', rom.stem.lower()).strip('-')}",
-                                "kind": "game",
-                                "title": rom.stem,
-                                "category": sys_name,
-                                "mode": "emu_hdd",
-                                "system": sys_name,
-                                "rom_path": str(rom),
-                                "size_gb": round(rom.stat().st_size / (1024 ** 3), 2),
-                            })
+        # The launcher catalogue and artwork queue share this single ROM discovery source.
+        items.extend(scan_emulation_game_targets())
 
         movies_root = HDD_MEDIA / "Movies"
         if movies_root.exists():
