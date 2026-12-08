@@ -3852,8 +3852,14 @@ class PortableStorefrontHub(ctk.CTk):
             brand_frame, text=f"Portable Drive ({HDD_ROOT})", font=ctk.CTkFont(size=11), text_color="#4ade80"
         ).pack(anchor="w")
 
+        sidebar_content = ctk.CTkScrollableFrame(
+            sidebar, fg_color="transparent", corner_radius=0,
+            scrollbar_button_color="#3f3f46", scrollbar_button_hover_color="#52525b",
+        )
+        sidebar_content.pack(fill="both", expand=True)
+
         ctk.CTkLabel(
-            sidebar, text="GAMES LIBRARY", font=ctk.CTkFont(size=11, weight="bold"), text_color="#71717a"
+            sidebar_content, text="GAMES LIBRARY", font=ctk.CTkFont(size=11, weight="bold"), text_color="#71717a"
         ).pack(anchor="w", padx=20, pady=(8, 4))
 
         self.nav_buttons = {}
@@ -3867,7 +3873,7 @@ class PortableStorefrontHub(ctk.CTk):
         ]
         for label, key in game_navs:
             btn = ctk.CTkButton(
-                sidebar,
+                sidebar_content,
                 text=label,
                 anchor="w",
                 height=36,
@@ -3882,7 +3888,7 @@ class PortableStorefrontHub(ctk.CTk):
             self.nav_buttons[key] = btn
 
         ctk.CTkLabel(
-            sidebar, text="ENTERTAINMENT (VLC)", font=ctk.CTkFont(size=11, weight="bold"), text_color="#71717a"
+            sidebar_content, text="ENTERTAINMENT (VLC)", font=ctk.CTkFont(size=11, weight="bold"), text_color="#71717a"
         ).pack(anchor="w", padx=20, pady=(16, 4))
 
         media_navs = [
@@ -3893,7 +3899,7 @@ class PortableStorefrontHub(ctk.CTk):
         ]
         for label, key in media_navs:
             btn = ctk.CTkButton(
-                sidebar,
+                sidebar_content,
                 text=label,
                 anchor="w",
                 height=36,
@@ -3906,13 +3912,6 @@ class PortableStorefrontHub(ctk.CTk):
             )
             btn.pack(fill="x", padx=12, pady=2)
             self.nav_buttons[key] = btn
-
-        ctk.CTkLabel(
-            sidebar, text="QUICK LAUNCH", font=ctk.CTkFont(size=11, weight="bold"), text_color="#71717a"
-        ).pack(anchor="w", padx=20, pady=(18, 4))
-
-        self.quick_frame = ctk.CTkScrollableFrame(sidebar, fg_color="transparent", height=180)
-        self.quick_frame.pack(fill="x", padx=8)
 
         bottom_tools = ctk.CTkFrame(sidebar, fg_color="transparent")
         bottom_tools.pack(side="bottom", fill="x", padx=12, pady=14)
@@ -4369,7 +4368,6 @@ class PortableStorefrontHub(ctk.CTk):
                 if previous_ids is not None else []
             )
             self.music_groups = self.build_music_groups()
-            self.populate_quick_launch()
             games_cnt = len(game_items)
             songs_cnt = sum(1 for i in self.catalog if i.get("media_type") == "MUSIC")
             status = (
@@ -4431,27 +4429,6 @@ class PortableStorefrontHub(ctk.CTk):
             f"Automatically searching artwork for {len(targets)} newly discovered game(s)..."
         )
         self.start_fetch_game_artwork(targets=targets, automatic=True)
-
-    def populate_quick_launch(self):
-        for w in self.quick_frame.winfo_children():
-            w.destroy()
-        ready_games = [
-            g for g in self.catalog
-            if g["kind"] == "game" and self.is_ready_to_play(g)
-        ][:8]
-        for g in ready_games:
-            ctk.CTkButton(
-                self.quick_frame,
-                text=f"▶  {g['title']}",
-                anchor="w",
-                height=28,
-                font=ctk.CTkFont(size=12),
-                fg_color="transparent",
-                hover_color="#27272f",
-                text_color="#d4d4d8",
-                command=lambda game=g: self.play_game(game),
-            ).pack(fill="x", pady=1)
-
 
     def _archive_and_clear_review_queue(self):
         if self.art_job_active:
@@ -6056,7 +6033,6 @@ class PortableStorefrontHub(ctk.CTk):
             self.app_state[game["id"]] = {"executable": guess_main_exe(target_dir)}
             self.save_app_state()
             self.set_status(f"Installed '{game['title']}' onto {target_dir}!")
-            self.after(0, self.populate_quick_launch)
             self.after(0, self.schedule_redraw)
         except Exception as e:
             self.set_status(f"Install failed: {e}")
@@ -6140,7 +6116,6 @@ class PortableStorefrontHub(ctk.CTk):
         self.app_state.pop(game["id"], None)
         self.save_app_state()
         self.set_status(f"Uninstalled '{game['title']}'")
-        self.populate_quick_launch()
         self.schedule_redraw()
 
     def set_status(self, text: str):
