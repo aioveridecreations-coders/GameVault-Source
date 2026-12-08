@@ -397,5 +397,23 @@ class EmulationNavigationFilterTests(unittest.TestCase):
         self.assertIn("command=lambda value=system: self.set_emulation_system(value)", source)
 
 
+class SidebarLayoutTests(unittest.TestCase):
+    def test_sidebar_navigation_is_vertically_scrollable(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("sidebar_content = ctk.CTkScrollableFrame(", source)
+        self.assertIn("sidebar_content.pack(fill=\"both\", expand=True)", source)
+        self.assertIn('sidebar_content, text="GAMES LIBRARY"', source)
+        self.assertIn('sidebar_content, text="ENTERTAINMENT (VLC)"', source)
+        self.assertIn("                sidebar_content,", source)
+
+    def test_quick_launch_is_removed_and_media_fetch_remains_in_fixed_tools(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertNotIn("QUICK LAUNCH", source)
+        self.assertNotIn("populate_quick_launch", source)
+        self.assertIn('bottom_tools,\n            text="🎬 Fetch Movies & TV Artwork"', source)
+        self.assertIn("command=self.start_fetch_media_artwork", source)
+        self.assertIn("self.art_btn_media.pack(fill=\"x\"", source)
+
+
 if __name__ == "__main__":
     unittest.main()
