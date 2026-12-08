@@ -1301,6 +1301,19 @@ def tgdb_platform_id(item: dict):
     }
     return mapping.get(category) or mapping.get(system)
 
+def tgdb_game_matches_item(item: dict, game: dict) -> bool:
+    """Require an exact normalized title AND an explicit matching TGDB platform."""
+    if not isinstance(item, dict) or not isinstance(game, dict):
+        return False
+    expected_platform = tgdb_platform_id(item)
+    if expected_platform is None:
+        return False
+    if str(game.get("platform", "")).strip() != str(expected_platform):
+        return False
+    wanted_title = tgdb_normalize_title(item.get("title", ""))
+    candidate_title = tgdb_normalize_title(game.get("game_title", ""))
+    return bool(wanted_title and candidate_title and wanted_title == candidate_title)
+
 
 def tgdb_valid_image(path: Path) -> bool:
     try:
@@ -1452,25 +1465,13 @@ def tgdb_recovery_records_from_payload(targets, candidate_files, payload):
         if not candidate_title or tgdb_normalize_title(filename_title) != tgdb_normalize_title(candidate_title):
             continue
         game_platform = str(game.get("platform", "")).strip()
-        title_matches = [
+        platform_matches = [
             item for item in targets
-            if tgdb_title_is_relevant(str(item.get("title", "")), candidate_title)
+            if tgdb_game_matches_item(item, game)
         ]
-        if len(title_matches) == 1:
-            item = title_matches[0]
-            expected_platform = tgdb_platform_id(item)
-            if expected_platform is not None and str(expected_platform) != game_platform:
-                continue
-        else:
-            # If a title occurs on multiple systems, require an explicit platform match.
-            platform_matches = [
-                item for item in title_matches
-                if tgdb_platform_id(item) is not None
-                and str(tgdb_platform_id(item)) == game_platform
-            ]
-            if len(platform_matches) != 1:
-                continue
-            item = platform_matches[0]
+        if len(platform_matches) != 1:
+            continue
+        item = platform_matches[0]
         front_images = [
             image for image in image_data.get(game_id, [])
             if isinstance(image, dict)
@@ -1629,8 +1630,10 @@ def tgdb_search_and_stage(item: dict, error_details=None):
         "page": "1",
     }
     platform_id = tgdb_platform_id(item)
-    if platform_id is not None:
-        params["filter[platform]"] = str(platform_id)
+    if platform_id is None:
+        note(f"No TheGamesDB platform mapping is configured for {item.get('category', '')} / {item.get('system', '')}.")
+        return "UNSUPPORTED_PLATFORM", 0, 0, 0
+    params["filter[platform]"] = str(platform_id)
 
     url = TGDB_API_BASE + "/Games/ByGameName?" + urllib.parse.urlencode(params)
     try:
@@ -1685,15 +1688,25 @@ def tgdb_search_and_stage(item: dict, error_details=None):
     staged = 0
     download_errors = 0
 
-    for game in games if isinstance(games, list) else []:
-        if not isinstance(game, dict):
-            continue
+    # Use only the first exact-title, exact-platform game record with a valid
+    # front cover. Do not stage regional/subtitle variants or other platforms.
+    selected_game = next((
+        game for game in (games if isinstance(games, list) else [])
+        if str(game.get("id", "")).strip().isdigit()
+        and tgdb_game_matches_item(item, game)
+        and any(
+            isinstance(img, dict)
+            and str(img.get("type", "")).casefold() == "boxart"
+            and str(img.get("side", "")).casefold() == "front"
+            and str(img.get("filename", "")).startswith("boxart/front/")
+            and ".." not in Path(str(img.get("filename", ""))).parts
+            for img in image_data.get(str(game.get("id", "")).strip(), [])
+        )
+    ), None)
+    if selected_game is not None:
+        game = selected_game
         game_id = str(game.get("id", "")).strip()
         candidate_title = str(game.get("game_title", "")).strip()
-        if not game_id.isdigit() or not tgdb_title_is_relevant(title, candidate_title):
-            continue
-        if platform_id is not None and str(game.get("platform", "")) != str(platform_id):
-            continue
         images = image_data.get(game_id, [])
         front_images = [
             img for img in images
@@ -1702,7 +1715,7 @@ def tgdb_search_and_stage(item: dict, error_details=None):
             and str(img.get("side", "")).casefold() == "front"
             and str(img.get("filename", "")).startswith("boxart/front/")
             and ".." not in Path(str(img.get("filename", ""))).parts
-        ]
+        ][:1]
         for image in front_images:
             matched += 1
             artwork_file = str(image["filename"])
@@ -5137,7 +5150,7 @@ class PortableStorefrontHub(ctk.CTk):
                     no_results += 1
                 elif status in (
                     "API_ERROR", "TOKEN_MISSING", "TOKEN_ERROR", "TOKEN_INVALID",
-                    "CDN_ERROR", "UNSUPPORTED", "MANIFEST_ERROR", "ERROR",
+                    "CDN_ERROR", "UNSUPPORTED", "UNSUPPORTED_PLATFORM", "MANIFEST_ERROR", "ERROR",
                 ):
                     api_errors += 1
                 self.set_status(
