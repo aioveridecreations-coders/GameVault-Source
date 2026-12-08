@@ -2225,7 +2225,7 @@ def libretro_candidate_matches(item, entries):
         # Apply only explicitly reviewed aliases for the current ROM system.
         # Comparing normalized complete titles avoids unrelated substring hits.
         system = str(item.get("system", "") or "").strip()
-        alias_titles = LIBRETRO_TITLE_ALIASES.get(system, {}).get(wanted, ())
+        alias_titles = globals().get("LIBRETRO_TITLE_ALIASES", {}).get(system, {}).get(wanted, ())
         alias_keys = {libretro_base_title(title) for title in alias_titles}
         alias_matches = [
             entry for entry in usable
