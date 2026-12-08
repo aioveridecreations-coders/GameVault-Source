@@ -588,11 +588,14 @@ def load_rom_discovery_helpers():
         "Path": Path,
         "ROM_EXTENSIONS": {
             ".iso", ".chd", ".cso", ".rvz", ".gcz", ".wbfs", ".wad",
-            ".nds", ".3ds", ".n64", ".z64", ".v64", ".sfc", ".smc",
+            ".nds", ".3ds", ".n64", ".z64", ".v64", ".sfc", ".smc", ".smd",
             ".nes", ".gba", ".gb", ".gbc", ".md", ".gen", ".bin",
-            ".cue", ".zip", ".7z", ".xex",
+            ".cue", ".zip", ".7z", ".gdi", ".cdi", ".gcm", ".pbp", ".xex",
         },
         "is_ignored_folder": ignored_folder,
+        "artwork_provider_normalize_title": lambda value: re.sub(
+            r"[^a-z0-9]+", " ", str(value or "").casefold()
+        ).strip(),
     }
     exec(
         compile(ast.Module(body=nodes, type_ignores=[]), str(ROM_DISCOVERY_SOURCE), "exec"),
@@ -692,6 +695,24 @@ class ROMDiscoveryTests(unittest.TestCase):
             {item["title"] for item in items},
             {"Aladdin", "Mortal Kombat II"},
         )
+
+
+
+    def test_generic_default_xex_names_do_not_merge_different_games(self):
+        self.make_file("Xbox/Halo 3/default.xex")
+        self.make_file("Xbox/Gears of War/default.xex")
+        items = self.scan(self.root / "Xbox", "Xbox 360", extensions={".iso", ".xex"})
+        self.assertEqual(
+            {item["title"] for item in items},
+            {"Halo 3", "Gears of War"},
+        )
+        self.assertEqual(len({item["id"] for item in items}), 2)
+
+    def test_additional_disc_image_formats_are_supported(self):
+        self.make_file("DC/Sonic Adventure/Sonic Adventure.cdi")
+        items = self.scan(self.root / "DC", "DC")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Sonic Adventure")
 
     def test_rom_clean_title_removes_disc_and_region_suffixes(self):
         clean = self.helpers["rom_clean_title"]
