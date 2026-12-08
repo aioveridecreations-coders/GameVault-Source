@@ -4017,6 +4017,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.tile_width = 185
         self.photo_cache = {}
         self.hitboxes = []
+        self.artwork_hitboxes = []
         self.active_sessions = set()
         self._redraw_pending = False
         self.art_job_active = False
@@ -5361,6 +5362,11 @@ class PortableStorefrontHub(ctk.CTk):
                 provider = item["provider"]
                 provider_counts[provider] += 1
 
+                if manual_artwork_is_selected(item):
+                    game_artwork_inventory_update(
+                        GAME_ARTWORK_INVENTORY_FILE, item["id"], "MANUAL"
+                    )
+                    continue
                 rejected_artwork = manual_artwork_is_rejected(item)
                 if provider == "TheGamesDB":
                     approved_record = None if rejected_artwork else tgdb_approved_record(item)
@@ -5526,7 +5532,10 @@ class PortableStorefrontHub(ctk.CTk):
                 processed = index
                 self.after(0, lambda i=index, n=scanned, title=item["title"]:
                     self.art_btn_media.configure(text=f"⏳ Media {i}/{n}"))
-                status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
+                if manual_artwork_is_selected(item):
+                    status = "MANUAL"
+                else:
+                    status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
                 status_counts[status] = status_counts.get(status, 0) + 1
 
                 if status == "CANDIDATES":
@@ -6004,6 +6013,7 @@ class PortableStorefrontHub(ctk.CTk):
         self._redraw_pending = False
         self.canvas.delete("all")
         self.hitboxes.clear()
+        self.artwork_hitboxes.clear()
 
         view_w = max(400, self.canvas.winfo_width())
         view_h = max(300, self.canvas.winfo_height())
@@ -6050,6 +6060,8 @@ class PortableStorefrontHub(ctk.CTk):
         py = y + 7
         photo = self.get_photo_image(item, poster_w, poster_h)
         self.canvas.create_image(px, py, anchor="nw", image=photo)
+        if not is_music:
+            self.artwork_hitboxes.append((px, py, px + poster_w, py + poster_h, item))
         if is_music_group:
             self.hitboxes.append((px, py, px + poster_w, py + poster_h, "browse_group", item))
         elif is_music:
@@ -6135,13 +6147,8 @@ class PortableStorefrontHub(ctk.CTk):
             return
         cx = self.canvas.canvasx(event.x)
         cy = self.canvas.canvasy(event.y)
-        for x1, y1, x2, y2, action, item in reversed(self.hitboxes):
+        for x1, y1, x2, y2, item in reversed(self.artwork_hitboxes):
             if x1 <= cx <= x2 and y1 <= cy <= y2:
-                if item.get("media_type") == "MUSIC":
-                    return
-                # The poster hitbox is the upper image region; do not intercept launch controls.
-                if cy > y1 + max(1, int((y2 - y1) * 0.95)):
-                    return
                 menu = tk.Menu(self, tearoff=0)
                 menu.add_command(
                     label="Change Artwork...",
@@ -6238,7 +6245,10 @@ class PortableStorefrontHub(ctk.CTk):
 
     def _retry_single_media_artwork_worker(self, item):
         try:
-            status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
+            if manual_artwork_is_selected(item):
+                status = "MANUAL"
+            else:
+                status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
             self.set_status(
                 f"TMDB retry for '{item.get('title', 'item')}' finished with status {status}."
             )
