@@ -3403,6 +3403,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.active_sessions = set()
         self._redraw_pending = False
         self.art_job_active = False
+        self.scan_active = False
 
         self.build_ui()
         self.rescan_all()
@@ -3543,9 +3544,11 @@ class PortableStorefrontHub(ctk.CTk):
         )
         self.count_badge.pack(side="left", padx=12, pady=(6, 0))
 
-        ctk.CTkButton(
-            topbar, text="↻ Scan Library", width=116, height=34, fg_color="#27272a", hover_color="#3f3f46", command=self.rescan_all
-        ).pack(side="right", padx=(8, 0))
+        self.scan_btn = ctk.CTkButton(
+            topbar, text="↻ Scan Library", width=116, height=34,
+            fg_color="#27272a", hover_color="#3f3f46", command=self.rescan_all
+        )
+        self.scan_btn.pack(side="right", padx=(8, 0))
 
         self.search_var = ctk.StringVar()
         self.search_var.trace_add("write", lambda *_: self.on_search())
@@ -3885,41 +3888,53 @@ class PortableStorefrontHub(ctk.CTk):
         self.apply_filter_and_draw()
 
     def rescan_all(self):
-        previous_ids = load_game_catalog_ids(GAME_CATALOG_FILE)
-        self.photo_cache.clear()
-        self.catalog = self.build_full_catalog()
-        game_items = [item for item in self.catalog if item.get("kind") == "game"]
-        catalogue_saved = write_game_catalog_snapshot(
-            GAME_CATALOG_FILE, HDD_ROOT, game_items
-        )
-        newly_detected = (
-            [item for item in game_items if item.get("id") not in previous_ids]
-            if previous_ids is not None else []
-        )
-        self.music_groups = self.build_music_groups()
-        self.populate_quick_launch()
-        games_cnt = len(game_items)
-        songs_cnt = sum(1 for i in self.catalog if i.get("media_type") == "MUSIC")
-        status = (
-            f"Library loaded: {games_cnt} games • {songs_cnt} music tracks from {HDD_ROOT}"
-        )
-        if not catalogue_saved:
-            status += " • Master catalogue could not be saved"
-        elif previous_ids is None:
-            status += " • Master catalogue baseline created"
-        elif newly_detected:
-            status += f" • {len(newly_detected)} new game(s) detected; artwork search queued"
-        status += (
-            " (music artwork is embedded in tags; music is never scanned or fetched for artwork)"
-        )
-        self.set_status(status)
-        self.apply_filter_and_draw()
-        if newly_detected and catalogue_saved:
-            self.after(
-                350,
-                lambda discovered=[dict(item) for item in newly_detected]:
-                    self._auto_fetch_new_game_artwork(discovered),
+        if self.scan_active:
+            return
+        self.scan_active = True
+        if hasattr(self, "scan_btn"):
+            self.scan_btn.configure(state="disabled", text="⏳ Scanning...")
+        try:
+            previous_ids = load_game_catalog_ids(GAME_CATALOG_FILE)
+            self.photo_cache.clear()
+            self.catalog = self.build_full_catalog()
+            game_items = [item for item in self.catalog if item.get("kind") == "game"]
+            catalogue_saved = write_game_catalog_snapshot(
+                GAME_CATALOG_FILE, HDD_ROOT, game_items
             )
+            newly_detected = (
+                [item for item in game_items if item.get("id") not in previous_ids]
+                if previous_ids is not None else []
+            )
+            self.music_groups = self.build_music_groups()
+            self.populate_quick_launch()
+            games_cnt = len(game_items)
+            songs_cnt = sum(1 for i in self.catalog if i.get("media_type") == "MUSIC")
+            status = (
+                f"Library loaded: {games_cnt} games • {songs_cnt} music tracks from {HDD_ROOT}"
+            )
+            if not catalogue_saved:
+                status += " • Master catalogue could not be saved"
+            elif previous_ids is None:
+                status += " • Master catalogue baseline created"
+            elif newly_detected:
+                status += f" • {len(newly_detected)} new game(s) detected; artwork search queued"
+            status += (
+                " (music artwork is embedded in tags; music is never scanned or fetched for artwork)"
+            )
+            self.set_status(status)
+            self.apply_filter_and_draw()
+            if newly_detected and catalogue_saved:
+                self.after(
+                    350,
+                    lambda discovered=[dict(item) for item in newly_detected]:
+                        self._auto_fetch_new_game_artwork(discovered),
+                )
+        except Exception as exc:
+            self.set_status(f"Library scan failed: {exc}")
+        finally:
+            self.scan_active = False
+            if hasattr(self, "scan_btn"):
+                self.scan_btn.configure(state="normal", text="↻ Scan Library")
 
     def _auto_fetch_new_game_artwork(self, newly_detected):
         if not newly_detected:
