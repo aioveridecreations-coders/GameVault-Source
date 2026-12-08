@@ -2624,9 +2624,9 @@ def web_image_search_and_stage(item, error_details=None):
 
     matches = []
     seen = set()
-    tags = re.findall(r"<a\\b[^>]*class=[\"'][^\"']*\\biusc\\b[^\"']*[\"'][^>]*>", page, re.IGNORECASE)
+    tags = re.findall(r"<a\b[^>]*class=[\"'][^\"']*\biusc\b[^\"']*[\"'][^>]*>", page, re.IGNORECASE)
     for tag in tags:
-        match = re.search(r"""\\bm=["']([^"']+)["']""", tag, re.IGNORECASE)
+        match = re.search(r"""\bm=["']([^"']+)["']""", tag, re.IGNORECASE)
         if not match:
             continue
         try:
