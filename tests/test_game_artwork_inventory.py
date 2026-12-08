@@ -15,6 +15,18 @@ HELPERS = {
 }
 
 
+def load_inventory_group_filter():
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    node = next(
+        item for item in tree.body
+        if isinstance(item, ast.FunctionDef)
+        and item.name == "game_artwork_inventory_filter_group"
+    )
+    namespace = {}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace["game_artwork_inventory_filter_group"]
+
+
 def load_inventory_builder():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     nodes = [
@@ -301,7 +313,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         self.assertNotIn("rmtree(", stop_method)
 
     def test_fetch_menu_groups_filter_only_their_approved_sources(self):
-        filter_group = load_inventory_builder()
+        filter_group = load_inventory_group_filter()
         rows = [
             {"Source": source, "GameVaultItemID": source}
             for source in (
