@@ -1850,9 +1850,11 @@ def tgdb_set_review_decision(candidate: dict, decision: str, reason: str = "") -
 
 
 def copy_artwork_to_cache(source_path: Path, dest_path: Path) -> bool:
-    """Copy validated artwork atomically; called only after an explicit Select."""
+    """Copy validated artwork only when no approved cache image already exists."""
     temp_path = None
     try:
+        if tgdb_valid_image(dest_path):
+            return True
         if not tgdb_valid_image(source_path):
             return False
         dest_path.parent.mkdir(parents=True, exist_ok=True)
