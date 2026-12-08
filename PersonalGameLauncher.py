@@ -6318,6 +6318,9 @@ class PortableStorefrontHub(ctk.CTk):
         )
 
     def _retry_single_media_artwork_worker(self, item):
+        self.art_job_active = True
+        self._artwork_stop_event.clear()
+        self._set_artwork_job_buttons(True, "TMDB")
         try:
             if manual_artwork_is_selected(item):
                 status = "MANUAL"
@@ -6329,6 +6332,8 @@ class PortableStorefrontHub(ctk.CTk):
         except Exception as exc:
             self.set_status(f"TMDB retry failed for '{item.get('title', 'item')}': {exc}")
         finally:
+            self.art_job_active = False
+            self.after(0, lambda: self._set_artwork_job_buttons(False))
             self.after(0, self.refresh_review_artwork)
             self.after(0, self.schedule_redraw)
 
