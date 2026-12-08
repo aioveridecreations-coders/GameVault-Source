@@ -147,10 +147,13 @@ class GameArtworkInventoryTests(unittest.TestCase):
 class ArtworkProviderFailureTests(unittest.TestCase):
     def load_libretro_matcher(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-        node = next(
+        nodes = [
             item for item in tree.body
-            if isinstance(item, ast.FunctionDef) and item.name == "libretro_candidate_matches"
-        )
+            if isinstance(item, ast.FunctionDef)
+            and item.name in {"libretro_candidate_matches", "libretro_base_title"}
+        ]
+        if {item.name for item in nodes} != {"libretro_candidate_matches", "libretro_base_title"}:
+            raise AssertionError("Libretro title-matching helper is missing")
 
         def normalize(value):
             value = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold())
@@ -160,11 +163,8 @@ class ArtworkProviderFailureTests(unittest.TestCase):
             "Path": Path,
             "re": re,
             "artwork_provider_normalize_title": normalize,
-            "libretro_base_title": lambda value: normalize(
-                re.sub(r"\\([^)]*\\)|\\[[^]]*\\]", " ", str(value or ""))
-            ),
         }
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["libretro_candidate_matches"]
 
     def test_libretro_stages_only_one_of_duplicate_rom_dump_variants(self):
