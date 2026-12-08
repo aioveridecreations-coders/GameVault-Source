@@ -226,8 +226,9 @@ CATEGORY_PALETTE = {
 
 ROM_EXTENSIONS = {
     ".iso", ".chd", ".cso", ".rvz", ".gcz", ".wbfs", ".wad",
-    ".nds", ".3ds", ".n64", ".z64", ".v64", ".sfc", ".smc",
-    ".nes", ".gba", ".gb", ".gbc", ".md", ".gen", ".bin", ".cue", ".zip", ".7z", ".xex"
+    ".nds", ".3ds", ".n64", ".z64", ".v64", ".sfc", ".smc", ".smd",
+    ".nes", ".gba", ".gb", ".gbc", ".md", ".gen", ".bin", ".cue", ".zip", ".7z",
+    ".gdi", ".cdi", ".gcm", ".pbp", ".xex"
 }
 
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v", ".webm", ".ts"}
@@ -380,7 +381,15 @@ def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
         )
         title_slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-") or "game"
         prefix = "x360" if system.casefold() == "xbox 360" else f"emu-{system.casefold()}"
-        item_id = f"{prefix}-{legacy_slug}"
+        generic_rom_names = {"default", "game", "game iso", "disc 1", "disc 2", "disk 1", "disk 2"}
+        item_id = f"{prefix}-{title_slug if primary.stem.casefold() in generic_rom_names else legacy_slug}"
+        existing = targets.get(item_id)
+        if existing and artwork_provider_normalize_title(existing.get("title", "")) != artwork_provider_normalize_title(title):
+            item_id = f"{prefix}-{title_slug}"
+            existing = targets.get(item_id)
+            if existing and artwork_provider_normalize_title(existing.get("title", "")) != artwork_provider_normalize_title(title):
+                path_digest = hashlib.md5(str(game_folder).casefold().encode("utf-8")).hexdigest()[:8]
+                item_id = f"{prefix}-{title_slug}-{path_digest}"
         source_paths = sorted({str(path) for path in files}, key=str.casefold)
         size_bytes = sum(path.stat().st_size for path in files if path.is_file())
         item = {
