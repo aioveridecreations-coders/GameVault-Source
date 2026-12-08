@@ -30,6 +30,7 @@ jobs:
             PersonalGameLauncher.py
             tests/test_tmdb_revalidation.py
             tests/test_provider_build_records.py
+            tests/test_game_artwork_inventory.py
           if-no-files-found: error
           retention-days: 14
 
