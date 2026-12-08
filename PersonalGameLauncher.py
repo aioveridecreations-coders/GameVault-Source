@@ -1599,8 +1599,11 @@ def tgdb_recover_existing_candidate_queue():
     }
 
 
-def tgdb_search_and_stage(item: dict):
+def tgdb_search_and_stage(item: dict, error_details=None):
     """Search TheGamesDB only; download front-boxart candidates into the review area."""
+    def note(message):
+        if error_details is not None:
+            error_details.append(str(message)[:300])
     if not TGDB_KEY_FILE.is_file():
         return "TOKEN_MISSING", 0, 0, 0
     try:
@@ -1631,10 +1634,12 @@ def tgdb_search_and_stage(item: dict):
         )
         with urllib.request.urlopen(request, timeout=25) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except Exception:
+    except Exception as exc:
+        note(f"TheGamesDB request failed: {type(exc).__name__}: {exc}")
         return "API_ERROR", 0, 0, 0
 
     if not isinstance(payload, dict) or str(payload.get("status", "")).casefold() != "success":
+        note(f"TheGamesDB returned an unsuccessful or invalid response: {str(payload)[:220]}")
         return "API_ERROR", 0, 0, 0
 
     games = payload.get("data", {}).get("games", [])
@@ -1709,6 +1714,7 @@ def tgdb_search_and_stage(item: dict):
                 staged += 1
             else:
                 download_errors += 1
+                note(f"TheGamesDB image download/validation failed for {candidate_title} ({artwork_file})")
             if local_image:
                 candidates.append({
                     "GameVaultItemID": str(item["id"]),
@@ -2417,8 +2423,11 @@ def libretro_boxart_index(repo):
 
 
 
-def provider_build_records(provider, item, matches):
+def provider_build_records(provider, item, matches, error_details=None):
     """Download provider matches into an isolated candidate folder and build review rows."""
+    def note(message):
+        if error_details is not None:
+            error_details.append(str(message)[:300])
     config = artwork_provider_config(provider)
     if not config or not isinstance(item, dict) or not isinstance(matches, list):
         return []
@@ -2490,12 +2499,14 @@ def provider_build_records(provider, item, matches):
                     stream.write(data)
 
                 if not tgdb_valid_image(temp_path):
+                    note(f"{provider} returned a non-image or undersized response: {artwork_url}")
                     continue
 
                 if not tgdb_valid_image(destination):
                     os.replace(str(temp_path), str(destination))
                     temp_path = None
-            except Exception:
+            except Exception as exc:
+                note(f"{provider} image download failed ({artwork_url}): {type(exc).__name__}: {exc}")
                 continue
             finally:
                 if temp_path is not None:
@@ -2505,6 +2516,7 @@ def provider_build_records(provider, item, matches):
                         pass
 
         if not tgdb_valid_image(destination):
+            note(f"{provider} candidate file failed image validation: {destination.name}")
             continue
 
         try:
@@ -2534,7 +2546,7 @@ def provider_build_records(provider, item, matches):
     return records
 
 
-def libretro_fetch_and_stage(item):
+def libretro_fetch_and_stage(item, error_details=None):
     system = str(item.get("system", "")).strip()
     repo = LIBRETRO_SYSTEM_REPOS.get(system)
     if not repo:
@@ -2549,18 +2561,20 @@ def libretro_fetch_and_stage(item):
         # attempted directly, so artwork lookup does not depend on GitHub API quota.
         entries = []
         index_error = str(exc)
-    matches = libretro_candidate_matches(
-        item, entries + libretro_direct_candidate_entries(item, repo)
-    )
+    # Never manufacture a match from a guessed URL. Only filenames returned by
+    # the real CDN directory index are eligible for matching and download.
+    matches = libretro_candidate_matches(item, entries)
     if not matches:
         return ("CDN_ERROR" if index_error and not entries else "EMPTY"), 0, 0
-    records = provider_build_records("Libretro", item, matches)
+    records = provider_build_records("Libretro", item, matches, error_details)
     if records and not provider_merge_review_records("Libretro", records):
         return "MANIFEST_ERROR", len(matches), 0
+    if not records and error_details is not None and not error_details:
+        error_details.append("Libretro matched directory entries but could not stage a valid image.")
     return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
 
 
-def x360db_fetch_and_stage(item):
+def x360db_fetch_and_stage(item, error_details=None):
     try:
         entries = artwork_provider_cached_json(
             X360DB_METADATA_DIR / "games.json", X360DB_INDEX_URL
@@ -2570,11 +2584,13 @@ def x360db_fetch_and_stage(item):
         matches = x360db_candidate_matches(item, entries)
         if not matches:
             return "EMPTY", 0, 0
-        records = provider_build_records("x360db", item, matches)
+        records = provider_build_records("x360db", item, matches, error_details)
         if records and not provider_merge_review_records("x360db", records):
             return "MANIFEST_ERROR", len(matches), 0
         return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
-    except Exception:
+    except Exception as exc:
+        if error_details is not None:
+            error_details.append(f"x360db index/request failed: {type(exc).__name__}: {exc}")
         return "API_ERROR", 0, 0
 
 
@@ -4952,6 +4968,7 @@ class PortableStorefrontHub(ctk.CTk):
             ]
             scanned = len(targets)
             target_breakdown = tgdb_game_target_breakdown(targets)
+            scan_error_details = []
             for index, item in enumerate(targets, 1):
                 self.after(0, lambda i=index, n=scanned:
                     self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
@@ -4988,7 +5005,9 @@ class PortableStorefrontHub(ctk.CTk):
                              if str(row.get("GameVaultItemID", "")).strip() == item["id"]],
                         )
                         continue
-                    status, found, saved, failed = tgdb_search_and_stage(item)
+                    item_errors = []
+                    status, found, saved, failed = tgdb_search_and_stage(item, item_errors)
+                    scan_error_details.extend(item_errors)
                 else:
                     approved_record = provider_approved_record(provider, item)
                     if approved_record is not None:
@@ -5013,10 +5032,12 @@ class PortableStorefrontHub(ctk.CTk):
                             GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING"
                         )
                         continue
+                    item_errors = []
                     status, found, saved = (
-                        x360db_fetch_and_stage(item) if provider == "x360db"
-                        else libretro_fetch_and_stage(item)
+                        x360db_fetch_and_stage(item, item_errors) if provider == "x360db"
+                        else libretro_fetch_and_stage(item, item_errors)
                     )
+                    scan_error_details.extend(item_errors)
                     failed = 1 if status == "DOWNLOAD_ERROR" else 0
                 matched += found
                 staged += saved
@@ -5041,7 +5062,10 @@ class PortableStorefrontHub(ctk.CTk):
                 )
                 if status == "EMPTY":
                     no_results += 1
-                elif status not in ("CANDIDATES",):
+                elif status in (
+                    "API_ERROR", "TOKEN_MISSING", "TOKEN_ERROR", "TOKEN_INVALID",
+                    "CDN_ERROR", "UNSUPPORTED", "MANIFEST_ERROR", "ERROR",
+                ):
                     api_errors += 1
                 self.set_status(
                     f"{provider} • {index}/{scanned}: {item['title']} • "
@@ -5063,7 +5087,8 @@ class PortableStorefrontHub(ctk.CTk):
                 f"  TheGamesDB: {provider_counts['TheGamesDB']}\\n"
                 f"  Libretro: {provider_counts['Libretro']}\\n"
                 f"  x360db: {provider_counts['x360db']}\\n\\n"
-                "Review candidates before selecting."
+                + ("Recent error details:\\n" + "\\n".join(f"  • {entry}" for entry in scan_error_details[:8]) + "\\n\\n" if scan_error_details else "")
+                + "Review candidates before selecting."
             )
             self.set_status(
                 f"Game artwork scan complete — {scanned} targets, "
