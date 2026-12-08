@@ -3833,9 +3833,24 @@ def manual_artwork_set(item: dict, source_path) -> bool:
         if not tgdb_valid_image(destination):
             destination.unlink(missing_ok=True)
             return False
+        previous = state["items"].get(identity, {})
+        history = list(previous.get("history", [])) if isinstance(previous, dict) else []
+        previous_path = manual_artwork_path(item)
+        if previous_path is None:
+            cached = HDD_ART / f"{item.get('id', '')}.jpg"
+            if tgdb_valid_image(cached):
+                previous_path = cached
+        if previous_path is not None and previous_path.is_file():
+            try:
+                history_copy = MANUAL_ARTWORK_ROOT / f"{digest}-history-{time.time_ns()}{previous_path.suffix.lower()}"
+                shutil.copy2(previous_path, history_copy)
+                history.append({"path": history_copy.name})
+            except Exception:
+                pass
         state["items"][identity] = {
             "status": "MANUAL",
             "path": destination.name,
+            "history": history[-20:],
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         if not manual_artwork_write_state(state):
@@ -3857,6 +3872,18 @@ def manual_artwork_reject(item: dict) -> bool:
     current = manual_artwork_path(item)
     if current is None:
         current = HDD_ART / f"{item.get('id', '')}.jpg"
+        if not current.is_file() and item.get("folder_path"):
+            try:
+                folder = Path(item["folder_path"])
+                if folder.is_dir():
+                    local_images = [
+                        path for path in folder.iterdir()
+                        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+                    ]
+                    if local_images:
+                        current = local_images[0]
+            except Exception:
+                pass
     fingerprint = ""
     try:
         if current.is_file():
@@ -3904,6 +3931,38 @@ def manual_artwork_clear_rejection(item: dict) -> bool:
     state["items"].pop(identity, None)
     return manual_artwork_write_state(state)
 
+
+
+
+def manual_artwork_restore_previous(item: dict) -> bool:
+    identity = manual_artwork_identity(item)
+    state = manual_artwork_read_state()
+    if not identity or state is None:
+        return False
+    record = state["items"].get(identity)
+    if not isinstance(record, dict):
+        return False
+    history = list(record.get("history", []))
+    while history:
+        previous = history.pop()
+        relative = str(previous.get("path", "")).strip() if isinstance(previous, dict) else ""
+        if not relative or Path(relative).is_absolute():
+            continue
+        try:
+            root = MANUAL_ARTWORK_ROOT.resolve()
+            candidate = (root / relative).resolve()
+            candidate.relative_to(root)
+            if not tgdb_valid_image(candidate):
+                continue
+            record["status"] = "MANUAL"
+            record["path"] = candidate.name
+            record["history"] = history
+            record["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            state["items"][identity] = record
+            return manual_artwork_write_state(state)
+        except Exception:
+            continue
+    return False
 
 
 def build_poster_image(item: dict, width: int, height: int) -> Image.Image:
@@ -6159,6 +6218,10 @@ class PortableStorefrontHub(ctk.CTk):
                     command=lambda selected=dict(item): self._mark_item_artwork_incorrect(selected),
                 )
                 menu.add_command(
+                    label="Restore Previous Artwork",
+                    command=lambda selected=dict(item): self._restore_item_artwork(selected),
+                )
+                menu.add_command(
                     label="Retry Artwork Fetch",
                     command=lambda selected=dict(item): self._retry_item_artwork(selected),
                 )
@@ -6203,6 +6266,17 @@ class PortableStorefrontHub(ctk.CTk):
             f"Artwork marked incorrect for '{item.get('title', 'item')}'. "
             "The original image file was preserved."
         )
+
+    def _restore_item_artwork(self, item):
+        if not manual_artwork_restore_previous(item):
+            messagebox.showinfo(
+                "No Previous Artwork",
+                "There is no saved previous artwork available for this item.",
+            )
+            return
+        self.photo_cache.clear()
+        self.schedule_redraw()
+        self.set_status(f"Previous artwork restored for '{item.get('title', 'item')}'.")
 
     def _retry_item_artwork(self, item):
         if self.art_job_active:
