@@ -3884,6 +3884,11 @@ def manual_artwork_reject(item: dict) -> bool:
                         current = local_images[0]
             except Exception:
                 pass
+    # Suppress the provider cache too when rejecting a manual override, so the
+    # previously displayed image cannot immediately reappear underneath it.
+    cache_path = HDD_ART / f"{item.get('id', '')}.jpg"
+    if cache_path.is_file():
+        current = cache_path
     fingerprint = ""
     try:
         if current.is_file():
@@ -3898,6 +3903,7 @@ def manual_artwork_reject(item: dict) -> bool:
     state["items"][identity] = {
         "status": "REJECTED",
         "path": str(previous.get("path", "")) if isinstance(previous, dict) else "",
+        "history": list(previous.get("history", [])) if isinstance(previous, dict) else [],
         "rejected_sha256": fingerprint,
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
