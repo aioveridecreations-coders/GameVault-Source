@@ -1608,12 +1608,15 @@ def tgdb_search_and_stage(item: dict, error_details=None):
         if error_details is not None:
             error_details.append(str(message)[:300])
     if not TGDB_KEY_FILE.is_file():
+        note("TheGamesDB API key file is missing.")
         return "TOKEN_MISSING", 0, 0, 0
     try:
         api_key = TGDB_KEY_FILE.read_text(encoding="utf-8-sig").strip()
-    except Exception:
+    except Exception as exc:
+        note(f"Could not read TheGamesDB API key: {type(exc).__name__}: {exc}")
         return "TOKEN_ERROR", 0, 0, 0
     if not api_key or any(ch.isspace() for ch in api_key):
+        note("TheGamesDB API key is blank or contains whitespace.")
         return "TOKEN_INVALID", 0, 0, 0
 
     title = str(item.get("title", "")).strip()
@@ -1702,8 +1705,8 @@ def tgdb_search_and_stage(item: dict, error_details=None):
                     if not tgdb_valid_image(destination):
                         temp_path.replace(destination)
                         temp_path = None
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note(f"TheGamesDB image download failed for {candidate_title}: {type(exc).__name__}: {exc}")
                 finally:
                     if temp_path is not None:
                         try:
@@ -1736,6 +1739,7 @@ def tgdb_search_and_stage(item: dict, error_details=None):
                 })
 
     if candidates and not tgdb_merge_review_records(candidates):
+        note("TheGamesDB review manifest could not be updated.")
         return "MANIFEST_ERROR", matched, staged, download_errors
     return ("CANDIDATES" if candidates else "EMPTY"), matched, staged, download_errors
 
@@ -2561,10 +2565,10 @@ def libretro_fetch_and_stage(item, error_details=None):
         if not isinstance(entries, list):
             entries = []
     except Exception as exc:
-        # The CDN directory may disable listing. Exact ROM-name URLs are still
-        # attempted directly, so artwork lookup does not depend on GitHub API quota.
         entries = []
         index_error = str(exc)
+        if error_details is not None:
+            error_details.append(f"Libretro CDN directory request failed for {repo}: {type(exc).__name__}: {exc}")
     # Never manufacture a match from a guessed URL. Only filenames returned by
     # the real CDN directory index are eligible for matching and download.
     matches = libretro_candidate_matches(item, entries)
