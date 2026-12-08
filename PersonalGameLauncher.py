@@ -4980,107 +4980,84 @@ class PortableStorefrontHub(ctk.CTk):
 
     def _fetch_game_artwork_worker(self):
         scanned = matched = staged = no_results = download_errors = api_errors = 0
-        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0, "Web Search": 0}
+        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0}
         try:
             requested_targets = self._pending_game_artwork_targets
             self._pending_game_artwork_targets = None
             discovered_targets = tgdb_scan_allowed_game_targets()
+
             approved_ids = set()
-            for approval_path in (
-                TGDB_APPROVAL_FILE, LIBRETRO_APPROVAL_FILE, X360DB_APPROVAL_FILE,
-                WEB_SEARCH_APPROVAL_FILE,
-            ):
-                if approval_path.is_file():
-                    try:
-                        with approval_path.open("r", encoding="utf-8-sig", newline="") as stream:
-                            approval_rows = list(csv.DictReader(stream))
-                        for approval in approval_rows:
-                            if str(approval.get("SelectionStatus", "")).strip().upper() != "SELECTED":
-                                continue
-                            approved_id = str(approval.get("GameVaultItemID", "")).strip()
-                            if approved_id:
-                                approved_ids.add(approved_id)
-                            if approval_path == TGDB_APPROVAL_FILE:
-                                approved_title = artwork_provider_normalize_title(
-                                    approval.get("GameVaultTitle", "")
-                                )
-                                approved_platform = str(
-                                    approval.get("GameVaultCategory", "")
-                                ).strip().casefold()
-                                if approved_title and approved_platform:
-                                    approved_ids.add(
-                                        f"TheGamesDB|{approved_platform}|{approved_title}"
-                                    )
-                    except Exception:
-                        pass
+            for approval_path in (TGDB_APPROVAL_FILE, LIBRETRO_APPROVAL_FILE, X360DB_APPROVAL_FILE):
+                if not approval_path.is_file():
+                    continue
+                try:
+                    with approval_path.open("r", encoding="utf-8-sig", newline="") as stream:
+                        approval_rows = list(csv.DictReader(stream))
+                    for approval in approval_rows:
+                        if str(approval.get("SelectionStatus", "")).strip().upper() != "SELECTED":
+                            continue
+                        approved_id = str(approval.get("GameVaultItemID", "")).strip()
+                        if approved_id:
+                            approved_ids.add(approved_id)
+                        if approval_path == TGDB_APPROVAL_FILE:
+                            approved_title = artwork_provider_normalize_title(approval.get("GameVaultTitle", ""))
+                            approved_platform = str(approval.get("GameVaultCategory", "")).strip().casefold()
+                            if approved_title and approved_platform:
+                                approved_ids.add(f"TheGamesDB|{approved_platform}|{approved_title}")
+                except Exception:
+                    continue
+
             inventory = game_artwork_inventory_records(
                 discovered_targets, game_artwork_inventory_roots(), approved_ids
             )
             if not game_artwork_inventory_write(GAME_ARTWORK_INVENTORY_FILE, inventory):
-                raise RuntimeError(
-                    f"Could not safely write game artwork inventory: {GAME_ARTWORK_INVENTORY_FILE}"
-                )
-            inventory_ok, inventory_rows = game_artwork_inventory_read(
-                GAME_ARTWORK_INVENTORY_FILE
-            )
+                raise RuntimeError(f"Could not safely write game artwork inventory: {GAME_ARTWORK_INVENTORY_FILE}")
+            inventory_ok, inventory_rows = game_artwork_inventory_read(GAME_ARTWORK_INVENTORY_FILE)
             if not inventory_ok:
                 raise RuntimeError("Game artwork inventory failed read-back verification.")
+
             requested_ids = (
                 {str(item.get("id", "")).strip() for item in requested_targets}
                 if requested_targets is not None else None
             )
-            targets = [
-                {
+            targets = []
+            for row in inventory_rows:
+                if requested_ids is not None and row["GameVaultItemID"] not in requested_ids:
+                    continue
+                source = row["Source"]
+                category = (
+                    "Amazon" if source == "Amazon"
+                    else "GOG" if source in ("GOG", "GOG Offline Installer")
+                    else "PC Mod" if source == "The Simpsons Hit and Run"
+                    else "Xbox 360" if source == "Xbox 360"
+                    else "Emulation"
+                )
+                targets.append({
                     "id": row["GameVaultItemID"],
                     "kind": "game",
                     "title": row["GameTitle"],
-                    "category": (
-                        "Xbox 360" if row["Source"] == "Xbox 360"
-                        else "Emulation" if row["Source"] == "ROMs"
-                        else row["Platform"]
-                    ),
-                    "system": row["Platform"] if row["Source"] in ("ROMs", "Xbox 360") else "",
+                    "category": category,
+                    "system": row["Platform"] if source in ("ROMs", "Xbox 360") else "",
                     "folder_path": row["FolderPath"],
                     "source_path": row["FolderPath"],
                     "launch_action": row["LaunchAction"],
-                }
-                for row in inventory_rows
-                if requested_ids is None or row["GameVaultItemID"] in requested_ids
-            ]
+                    "provider": row["ArtworkProvider"],
+                    "artwork_key": row["ArtworkIdentity"],
+                })
+
             scanned = len(targets)
             target_breakdown = tgdb_game_target_breakdown(targets)
             scan_error_details = []
             for index, item in enumerate(targets, 1):
                 self.after(0, lambda i=index, n=scanned:
                     self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
-                provider = str(item.get("provider", "")).strip() or (
-                    "x360db" if str(item.get("system", "")).casefold() == "xbox 360"
-                    else "Libretro" if str(item.get("system", "")) in LIBRETRO_SYSTEM_REPOS
-                    else "TheGamesDB"
-                )
+                provider = item["provider"]
                 provider_counts[provider] += 1
 
                 if provider == "TheGamesDB":
-                    web_approved = provider_approved_record("Web Search", item)
-                    if web_approved is not None:
-                        web_image = provider_candidate_path("Web Search", web_approved)
-                        restored = tgdb_valid_image(HDD_ART / f"{item['id']}.jpg") or (
-                            web_image is not None and copy_artwork_to_cache(
-                                web_image, HDD_ART / f"{item['id']}.jpg"
-                            )
-                        )
-                        if not restored:
-                            download_errors += 1
-                        game_artwork_inventory_update(
-                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED"
-                        )
-                        continue
                     approved_record = tgdb_approved_record(item)
                     if approved_record is not None:
-                        restored = fetch_thegamesdb_approved_cover(
-                            item, HDD_ART / f"{item['id']}.jpg"
-                        )
-                        if not restored:
+                        if not fetch_thegamesdb_approved_cover(item, HDD_ART / f"{item['id']}.jpg"):
                             download_errors += 1
                         game_artwork_inventory_update(
                             GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED",
@@ -5088,61 +5065,27 @@ class PortableStorefrontHub(ctk.CTk):
                         )
                         continue
                     review_ok, review_rows = tgdb_read_review_records()
-                    web_review_ok, web_review_rows = provider_read_review_records("Web Search")
-                    if web_review_ok and any(
-                        str(row.get("GameVaultItemID", "")).strip() == item["id"]
-                        and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
-                        and provider_candidate_path("Web Search", row) is not None
-                        for row in web_review_rows
-                    ):
-                        game_artwork_inventory_update(
-                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING"
-                        )
-                        continue
                     if review_ok and any(
                         str(row.get("GameVaultItemID", "")).strip() == item["id"]
                         and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
                         and tgdb_candidate_path(row) is not None
                         for row in review_rows
                     ):
-                        game_artwork_inventory_update(
-                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING",
-                            [row.get("TheGamesDBGameID", "") for row in review_rows
-                             if str(row.get("GameVaultItemID", "")).strip() == item["id"]],
-                        )
+                        game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING")
                         continue
                     item_errors = []
                     status, found, saved, failed = tgdb_search_and_stage(item, item_errors)
-                    scan_error_details.extend(item_errors)
-                    if status in ("EMPTY", "API_ERROR", "TOKEN_MISSING", "TOKEN_ERROR", "TOKEN_INVALID"):
-                        provider_counts["Web Search"] += 1
-                        web_errors = []
-                        web_status, web_found, web_saved = web_image_search_and_stage(item, web_errors)
-                        scan_error_details.extend(web_errors)
-                        found += web_found
-                        saved += web_saved
-                        if web_status == "CANDIDATES":
-                            status = "CANDIDATES"
-                        elif web_status == "DOWNLOAD_ERROR":
-                            status = "DOWNLOAD_ERROR"
-                            failed += 1
-                        elif web_status == "API_ERROR":
-                            status = "API_ERROR"
                 else:
                     approved_record = provider_approved_record(provider, item)
                     if approved_record is not None:
                         cache_image = HDD_ART / f"{item['id']}.jpg"
                         approved_image = provider_candidate_path(provider, approved_record)
                         restored = tgdb_valid_image(cache_image) or (
-                            approved_image is not None and copy_artwork_to_cache(
-                                approved_image, cache_image
-                            )
+                            approved_image is not None and copy_artwork_to_cache(approved_image, cache_image)
                         )
                         if not restored:
                             download_errors += 1
-                        game_artwork_inventory_update(
-                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED"
-                        )
+                        game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED")
                         continue
                     review_ok, review_rows = provider_read_review_records(provider)
                     if review_ok and any(
@@ -5151,17 +5094,17 @@ class PortableStorefrontHub(ctk.CTk):
                         and provider_candidate_path(provider, row) is not None
                         for row in review_rows
                     ):
-                        game_artwork_inventory_update(
-                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING"
-                        )
+                        game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING")
                         continue
                     item_errors = []
                     status, found, saved = (
-                        x360db_fetch_and_stage(item, item_errors) if provider == "x360db"
+                        x360db_fetch_and_stage(item, item_errors)
+                        if provider == "x360db"
                         else libretro_fetch_and_stage(item, item_errors)
                     )
-                    scan_error_details.extend(item_errors)
                     failed = 1 if status == "DOWNLOAD_ERROR" else 0
+
+                scan_error_details.extend(item_errors)
                 matched += found
                 staged += saved
                 download_errors += failed
@@ -5180,8 +5123,7 @@ class PortableStorefrontHub(ctk.CTk):
                     else "ERROR"
                 )
                 game_artwork_inventory_update(
-                    GAME_ARTWORK_INVENTORY_FILE, item["id"],
-                    inventory_status, staged_ids,
+                    GAME_ARTWORK_INVENTORY_FILE, item["id"], inventory_status, staged_ids
                 )
                 if status == "EMPTY":
                     no_results += 1
@@ -5191,32 +5133,30 @@ class PortableStorefrontHub(ctk.CTk):
                 ):
                     api_errors += 1
                 self.set_status(
-                    f"{provider} • {index}/{scanned}: {item['title']} • "
-                    f"{saved} candidate image(s) staged"
+                    f"{provider} • {index}/{scanned}: {item['title']} • {saved} candidate image(s) staged"
                 )
-            breakdown_text = "\\n".join(
+
+            breakdown_text = "\n".join(
                 f"  {label}: {count}" for label, count in target_breakdown.items()
             ) or "  No game targets found"
             summary_text = (
-                f"Scan targets: {scanned}\\n\\n"
-                f"By library / system:\\n{breakdown_text}\\n\\n"
-                f"Artwork results:\\n"
-                f"  Matched: {matched}\\n"
-                f"  Candidate images staged: {staged}\\n"
-                f"  No results: {no_results}\\n"
-                f"  Download errors: {download_errors}\\n"
-                f"  Provider / API / manifest errors: {api_errors}\\n\\n"
-                f"Provider workload:\\n"
-                f"  TheGamesDB: {provider_counts['TheGamesDB']}\\n"
-                f"  Libretro: {provider_counts['Libretro']}\\n"
-                f"  x360db: {provider_counts['x360db']}\\n"
-                f"  Web Image Search fallback: {provider_counts['Web Search']}\\n\\n"
-                + ("Recent error details:\\n" + "\\n".join(f"  • {entry}" for entry in scan_error_details[:8]) + "\\n\\n" if scan_error_details else "")
+                f"Scan targets: {scanned}\n\n"
+                f"By library / system:\n{breakdown_text}\n\n"
+                f"Artwork results:\n"
+                f"  Matched: {matched}\n"
+                f"  Candidate images staged: {staged}\n"
+                f"  No results: {no_results}\n"
+                f"  Download errors: {download_errors}\n"
+                f"  Provider / API / manifest errors: {api_errors}\n\n"
+                f"Provider workload:\n"
+                f"  TheGamesDB: {provider_counts['TheGamesDB']}\n"
+                f"  Libretro: {provider_counts['Libretro']}\n"
+                f"  x360db: {provider_counts['x360db']}\n\n"
+                + ("Recent error details:\n" + "\n".join(f"  • {entry}" for entry in scan_error_details[:8]) + "\n\n" if scan_error_details else "")
                 + "Review candidates before selecting."
             )
             self.set_status(
-                f"Game artwork scan complete — {scanned} targets, "
-                f"{matched} matched, {staged} staged. See scan breakdown."
+                f"Game artwork scan complete — {scanned} targets, {matched} matched, {staged} staged. See scan breakdown."
             )
             self.after(
                 0,
@@ -5238,6 +5178,7 @@ class PortableStorefrontHub(ctk.CTk):
                     lambda discovered=[dict(item) for item in deferred]:
                         self._auto_fetch_new_game_artwork(discovered),
                 )
+
 
     def start_fetch_media_artwork(self):
         if self.art_job_active:
