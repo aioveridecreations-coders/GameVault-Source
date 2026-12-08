@@ -511,6 +511,13 @@ def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
     )
 
 
+def emulation_system_filter_matches(item: dict, selected_system=None) -> bool:
+    """Match an emulation catalogue item, optionally restricting it to one system."""
+    if item.get("mode") != "emu_hdd" or item.get("system") == "Xbox 360":
+        return False
+    return selected_system is None or item.get("system") == selected_system
+
+
 def scan_emulation_game_targets():
     """Shared discovery source for the launcher catalogue and artwork search."""
     targets = []
@@ -3802,6 +3809,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.music_groups = {"albums": [], "artists": [], "genres": []}
         self.music_view = "songs"
         self.selected_music_group = None
+        self.emulation_system_filter = None
         self.filtered_items = []
         self.active_filter = "ALL_GAMES"
         self.search_query = ""
@@ -3851,10 +3859,11 @@ class PortableStorefrontHub(ctk.CTk):
         self.nav_buttons = {}
         game_navs = [
             ("❖  All Games", "ALL_GAMES"),
-            ("◉  GOG (Install)", "GOG"),
-            ("▶  Amazon (Direct)", "Amazon"),
+            ("◉  GOG (Install/Play)", "GOG"),
+            ("▶  Amazon Games", "Amazon"),
             ("★  PC Mods", "PC Mod"),
-            ("◈  Emulation & X360", "EMU"),
+            ("◈  Emulation", "EMU"),
+            ("🎮  Xbox 360", "X360"),
         ]
         for label, key in game_navs:
             btn = ctk.CTkButton(
@@ -4007,6 +4016,18 @@ class PortableStorefrontHub(ctk.CTk):
             text_color="#4ade80",
         ).pack(side="right", padx=14)
 
+        self.emulation_nav_frame = ctk.CTkFrame(main_panel, fg_color="#18181c", corner_radius=8)
+        self.emulation_tab_buttons = {}
+        for system in EMULATOR_MAP:
+            button = ctk.CTkButton(
+                self.emulation_nav_frame, text=system, width=62, height=32,
+                fg_color="#14532d" if system == self.emulation_system_filter else "#27272a",
+                hover_color="#166534", text_color="#ffffff",
+                command=lambda value=system: self.set_emulation_system(value),
+            )
+            button.pack(side="left", padx=(5, 1), pady=7)
+            self.emulation_tab_buttons[system] = button
+
         self.music_nav_frame = ctk.CTkFrame(main_panel, fg_color="#18181c", corner_radius=8)
         self.music_tab_buttons = {}
         music_tabs = [
@@ -4106,6 +4127,7 @@ class PortableStorefrontHub(ctk.CTk):
         # Review Artwork occupies the main content area, not the library canvas.
         self.slider_bar.pack_forget()
         self.music_nav_frame.pack_forget()
+        self.emulation_nav_frame.pack_forget()
         self.canvas_wrap.pack_forget()
         self.review_frame.pack_forget()
 
@@ -4126,6 +4148,13 @@ class PortableStorefrontHub(ctk.CTk):
         # Restore the original content order: slider, music tabs, library canvas.
         self.slider_bar.pack(fill="x", padx=22, pady=(4, 8), before=self.footer)
 
+        if key == "EMU":
+            self.emulation_system_filter = None
+            self._update_emulation_controls()
+            self.emulation_nav_frame.pack(
+                fill="x", padx=22, pady=(0, 8), before=self.footer
+            )
+
         if key == "MUSIC":
             self.music_view = "songs"
             self.selected_music_group = None
@@ -4140,10 +4169,11 @@ class PortableStorefrontHub(ctk.CTk):
 
         titles = {
             "ALL_GAMES": "All Games",
-            "GOG": "GOG Offline Library",
-            "Amazon": "Amazon Games (Direct Play)",
+            "GOG": "GOG Library (Install/Play)",
+            "Amazon": "Amazon Games",
             "PC Mod": "PC Mods",
-            "EMU": "Emulation & Xbox 360",
+            "EMU": "Emulation Library",
+            "X360": "Xbox 360 Library",
             "MOVIES": "Movies",
             "TV": "TV Shows",
             "MUSIC": "Music Library",
@@ -4160,6 +4190,22 @@ class PortableStorefrontHub(ctk.CTk):
         self.canvas.yview_moveto(0.0)
         self.apply_filter_and_draw()
 
+
+    def set_emulation_system(self, system: str):
+        if system not in EMULATOR_MAP:
+            return
+        self.emulation_system_filter = system
+        self._update_emulation_controls()
+        self.canvas.yview_moveto(0.0)
+        self.apply_filter_and_draw()
+
+    def _update_emulation_controls(self):
+        for system, button in self.emulation_tab_buttons.items():
+            active = system == self.emulation_system_filter
+            button.configure(
+                fg_color="#14532d" if active else "#27272a",
+                hover_color="#166534" if active else "#3f3f46",
+            )
 
     def _update_music_controls(self):
         if self.active_filter != "MUSIC":
@@ -5758,7 +5804,13 @@ class PortableStorefrontHub(ctk.CTk):
                 else:
                     if is_media:
                         continue
-                    if self.active_filter == "EMU" and item["mode"] != "emu_hdd":
+                    if self.active_filter == "EMU" and not emulation_system_filter_matches(
+                        item, self.emulation_system_filter
+                    ):
+                        continue
+                    if self.active_filter == "X360" and not (
+                        item.get("mode") == "emu_hdd" and item.get("system") == "Xbox 360"
+                    ):
                         continue
                     if self.active_filter in {"GOG", "Amazon", "PC Mod"} and item["category"] != self.active_filter:
                         continue
