@@ -648,6 +648,51 @@ class ROMDiscoveryTests(unittest.TestCase):
         self.assertEqual(set(items[0]["rom_paths"]), {str(disc1), str(disc2)})
         self.assertEqual(items[0]["rom_path"], str(disc1))
 
+    def test_groups_named_disc_subfolders_as_one_game(self):
+        disc1 = self.make_file(
+            "Xbox/Max Payne 3/Max Payne 3 Disc 1/Max Payne 3 Disc 1.iso"
+        )
+        disc2 = self.make_file(
+            "Xbox/Max Payne 3/Max Payne 3 Disc 2/Max Payne 3 Disc 2.iso"
+        )
+        items = self.scan(
+            self.root / "Xbox", "Xbox 360", extensions={".iso", ".xex"}
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Max Payne 3")
+        self.assertEqual(items[0]["rom_path"], str(disc1))
+        self.assertEqual(set(items[0]["rom_paths"]), {str(disc1), str(disc2)})
+
+    def test_uses_named_game_folder_for_multiple_rom_formats(self):
+        zip_rom = self.make_file(
+            "MD/Super Street Fighter II - The New Challengers/md16jieba.zip"
+        )
+        smd_rom = self.make_file(
+            "MD/Super Street Fighter II - The New Challengers/"
+            "Super Street Fighter II - The New Challengers.smd"
+        )
+        items = self.scan(self.root / "MD", "MD")
+        matches = [
+            item for item in items
+            if item["title"] == "Super Street Fighter II - The New Challengers"
+        ]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(set(matches[0]["rom_paths"]), {str(zip_rom), str(smd_rom)})
+
+    def test_keeps_distinct_games_separate_in_one_named_folder(self):
+        first = self.make_file("MD/Mixed Folder/First Game.zip")
+        second = self.make_file("MD/Mixed Folder/Second Game.smd")
+        items = self.scan(self.root / "MD", "MD")
+        self.assertEqual(
+            {item["title"] for item in items},
+            {"First Game", "Second Game"},
+        )
+        self.assertEqual(len(items), 2)
+        self.assertEqual(
+            {path for item in items for path in item["rom_paths"]},
+            {str(first), str(second)},
+        )
+
     def test_groups_multitrack_psx_game_and_uses_cue_as_launch_descriptor(self):
         track1 = self.make_file(
             "PSX/Brain Lara Cricket/Brian Lara Cricket (Europe) (Track 1).bin"
