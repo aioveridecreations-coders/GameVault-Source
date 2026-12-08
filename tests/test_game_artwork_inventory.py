@@ -162,10 +162,21 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         nodes = [
             item for item in tree.body
-            if isinstance(item, ast.FunctionDef)
-            and item.name in {"libretro_candidate_matches", "libretro_base_title"}
+            if (
+                isinstance(item, ast.FunctionDef)
+                and item.name in {"libretro_candidate_matches", "libretro_base_title"}
+            ) or (
+                isinstance(item, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "LIBRETRO_TITLE_ALIASES"
+                    for target in item.targets
+                )
+            )
         ]
-        if {item.name for item in nodes} != {"libretro_candidate_matches", "libretro_base_title"}:
+        function_names = {
+            item.name for item in nodes if isinstance(item, ast.FunctionDef)
+        }
+        if function_names != {"libretro_candidate_matches", "libretro_base_title"}:
             raise AssertionError("Libretro title-matching helper is missing")
 
         def normalize(value):
@@ -175,6 +186,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         namespace = {
             "Path": Path,
             "re": re,
+            "LIBRETRO_TITLE_ALIASES": {},
             "artwork_provider_normalize_title": normalize,
         }
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
@@ -211,6 +223,31 @@ class ArtworkProviderFailureTests(unittest.TestCase):
             {"name": f"{title} (Europe).png", "type": "file"},
         ]
         self.assertEqual(matcher({"title": title}, entries), [entries[1]])
+
+    def test_libretro_matches_explicit_ninja_gaiden_subtitle_aliases(self):
+        matcher = self.load_libretro_matcher()
+        entries = [
+            {"name": "Ninja Gaiden II: The Dark Sword of Chaos (USA).png", "type": "file"},
+            {"name": "Ninja Gaiden III: The Ancient Ship of Doom (USA).png", "type": "file"},
+            {"name": "Ninja Gaiden II: Unrelated Fan Hack.png", "type": "file"},
+        ]
+        for title, expected in (
+            ("Ninja Gaiden II", "Ninja Gaiden II: The Dark Sword of Chaos (USA).png"),
+            ("Ninja Gaiden III", "Ninja Gaiden III: The Ancient Ship of Doom (USA).png"),
+        ):
+            with self.subTest(title=title):
+                matches = matcher({"title": title, "system": "NES"}, entries)
+                self.assertEqual([entry["name"] for entry in matches], [expected])
+
+    def test_libretro_aliases_are_scoped_to_the_configured_platform(self):
+        matcher = self.load_libretro_matcher()
+        entries = [
+            {"name": "Ninja Gaiden II: The Dark Sword of Chaos.png", "type": "file"},
+        ]
+        self.assertEqual(
+            matcher({"title": "Ninja Gaiden II", "system": "MD"}, entries),
+            [],
+        )
 
     def test_libretro_uses_only_real_directory_entries(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))

@@ -769,6 +769,16 @@ X360DB_METADATA_DIR = HDD_GAMES / "_GameVault" / "Metadata" / "x360db"
 X360DB_INDEX_URL = "https://raw.githubusercontent.com/xenia-manager/x360db/main/games.json"
 ART_PROVIDER_CACHE_TTL = 30 * 24 * 60 * 60
 
+# Explicit repository-title aliases for known regional/catalogue naming differences.
+# Keys are normalized GameVault titles; values are exact canonical Libretro title names.
+# Keep this deliberately small: no fuzzy or substring matching is performed.
+LIBRETRO_TITLE_ALIASES = {
+    "NES": {
+        "ninja gaiden ii": ("Ninja Gaiden II: The Dark Sword of Chaos",),
+        "ninja gaiden iii": ("Ninja Gaiden III: The Ancient Ship of Doom",),
+    },
+}
+
 LIBRETRO_SYSTEM_REPOS = {
     "PS2": "Sony_-_PlayStation_2",
     "GC": "Nintendo_-_GameCube",
@@ -2212,13 +2222,25 @@ def libretro_candidate_matches(item, entries):
     if exact:
         matches = exact
     else:
-        base = libretro_base_title(item.get("title", ""))
-        if not base:
-            return []
-        matches = [
+        # Apply only explicitly reviewed aliases for the current ROM system.
+        # Comparing normalized complete titles avoids unrelated substring hits.
+        system = str(item.get("system", "") or "").strip()
+        alias_titles = LIBRETRO_TITLE_ALIASES.get(system, {}).get(wanted, ())
+        alias_keys = {libretro_base_title(title) for title in alias_titles}
+        alias_matches = [
             entry for entry in usable
-            if libretro_base_title(Path(str(entry.get("name", "")).strip()).stem) == base
-        ]
+            if libretro_base_title(Path(str(entry.get("name", "")).strip()).stem) in alias_keys
+        ] if alias_keys else []
+        if alias_matches:
+            matches = alias_matches
+        else:
+            base = libretro_base_title(item.get("title", ""))
+            if not base:
+                return []
+            matches = [
+                entry for entry in usable
+                if libretro_base_title(Path(str(entry.get("name", "")).strip()).stem) == base
+            ]
 
     # Libretro often stores multiple dump/revision/region variants for one ROM.
     # Keep review manageable: stage only the first filename in stable lexical
