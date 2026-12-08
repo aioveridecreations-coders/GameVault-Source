@@ -4711,9 +4711,37 @@ class PortableStorefrontHub(ctk.CTk):
 
         if provider in ("TheGamesDB", "Libretro", "x360db"):
             item_id = str(candidate.get("GameVaultItemID", "")).strip()
-            return bool(item_id) and copy_artwork_to_cache(
-                source, HDD_ART / f"{item_id}.jpg"
+            if not item_id:
+                return False
+            title = str(candidate.get("GameVaultTitle", "")).strip()
+            category = str(candidate.get("GameVaultCategory", "")).strip().casefold()
+            identity = (
+                f"{provider}|{category}|"
+                f"{artwork_provider_normalize_title(title)}"
             )
+            inventory_ok, inventory_rows = game_artwork_inventory_read(
+                GAME_ARTWORK_INVENTORY_FILE
+            )
+            target_ids = {item_id}
+            if inventory_ok:
+                target_ids.update(
+                    str(row.get("GameVaultItemID", "")).strip()
+                    for row in inventory_rows
+                    if str(row.get("ArtworkIdentity", "")) == identity
+                    and str(row.get("ArtworkProvider", "")) == provider
+                )
+            applied = False
+            for target_id in sorted(value for value in target_ids if value):
+                if copy_artwork_to_cache(source, HDD_ART / f"{target_id}.jpg"):
+                    applied = True
+                    self.photo_cache = {
+                        key: value for key, value in self.photo_cache.items()
+                        if key[0] != target_id
+                    }
+                    game_artwork_inventory_update(
+                        GAME_ARTWORK_INVENTORY_FILE, target_id, "APPROVED"
+                    )
+            return applied
 
         media_type = str(candidate.get("MediaType", "")).strip().upper()
         identity = str(candidate.get("GameVaultItemID", "")).strip()
