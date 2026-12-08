@@ -755,6 +755,9 @@ X360DB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "x360db-Artwork-Candidates.csv"
 X360DB_APPROVAL_FILE = TGDB_CONFIG_DIR / "x360db-Artwork-Selection.csv"
 X360DB_METADATA_DIR = HDD_GAMES / "_GameVault" / "Metadata" / "x360db"
 X360DB_INDEX_URL = "https://raw.githubusercontent.com/xenia-manager/x360db/main/games.json"
+WEB_SEARCH_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "Web Search"
+WEB_SEARCH_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "Web-Image-Search-Candidates.csv"
+WEB_SEARCH_APPROVAL_FILE = TGDB_CONFIG_DIR / "Web-Image-Search-Selection.csv"
 ART_PROVIDER_CACHE_TTL = 30 * 24 * 60 * 60
 
 LIBRETRO_SYSTEM_REPOS = {
@@ -2107,6 +2110,7 @@ def artwork_provider_config(provider):
     configs = {
         "Libretro": (LIBRETRO_CANDIDATE_DIR, LIBRETRO_REVIEW_MANIFEST_FILE, LIBRETRO_APPROVAL_FILE),
         "x360db": (X360DB_CANDIDATE_DIR, X360DB_REVIEW_MANIFEST_FILE, X360DB_APPROVAL_FILE),
+        "Web Search": (WEB_SEARCH_CANDIDATE_DIR, WEB_SEARCH_REVIEW_MANIFEST_FILE, WEB_SEARCH_APPROVAL_FILE),
     }
     return configs.get(str(provider or "").strip())
 
@@ -2592,6 +2596,65 @@ def x360db_fetch_and_stage(item, error_details=None):
         if error_details is not None:
             error_details.append(f"x360db index/request failed: {type(exc).__name__}: {exc}")
         return "API_ERROR", 0, 0
+
+
+def web_image_search_and_stage(item, error_details=None):
+    """Search Bing Images for PC game box art and stage results for manual review."""
+    title = str(item.get("title", "")).strip()
+    if not title:
+        return "INVALID_INPUT", 0, 0
+    query = f"{title} video game box art cover"
+    url = "https://www.bing.com/images/search?" + urllib.parse.urlencode({
+        "q": query, "form": "HDRSC3", "first": "1",
+    })
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            page = response.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        if error_details is not None:
+            error_details.append(f"Web image search failed for {title}: {type(exc).__name__}: {exc}")
+        return "API_ERROR", 0, 0
+
+    matches = []
+    seen = set()
+    tags = re.findall(r"<a\\b[^>]*class=[\"'][^\"']*\\biusc\\b[^\"']*[\"'][^>]*>", page, re.IGNORECASE)
+    for tag in tags:
+        match = re.search(r"""\\bm=["']([^"']+)["']""", tag, re.IGNORECASE)
+        if not match:
+            continue
+        try:
+            metadata = json.loads(html.unescape(match.group(1)))
+        except Exception:
+            continue
+        image_url = str(metadata.get("murl", "")).strip()
+        if not image_url.lower().startswith("https://") or image_url in seen:
+            continue
+        seen.add(image_url)
+        matches.append({
+            "id": str(metadata.get("id", "") or hashlib.sha256(image_url.encode("utf-8")).hexdigest()[:20]),
+            "title": str(metadata.get("t", "") or title),
+            "download_url": image_url,
+        })
+        if len(matches) >= 6:
+            break
+
+    if not matches:
+        return "EMPTY", 0, 0
+    records = provider_build_records("Web Search", item, matches, error_details)
+    if records and not provider_merge_review_records("Web Search", records):
+        if error_details is not None:
+            error_details.append("Web image candidates could not be saved to the review manifest.")
+        return "MANIFEST_ERROR", len(matches), 0
+    if not records and error_details is not None and not error_details:
+        error_details.append(f"Bing returned {len(matches)} image result(s), but none passed image validation.")
+    return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
 
 
 def provider_approved_record(provider, item):
