@@ -183,7 +183,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         end = source.index("\n    def start_fetch_media_artwork(", start)
         worker_source = source[start:end]
         self.assertIn('if status == "EMPTY":', worker_source)
-        self.assertIn('"CDN_ERROR", "UNSUPPORTED", "MANIFEST_ERROR", "ERROR",', worker_source)
+        self.assertIn('"CDN_ERROR", "UNSUPPORTED", "UNSUPPORTED_PLATFORM", "MANIFEST_ERROR", "ERROR",', worker_source)
         self.assertNotIn('elif status not in ("CANDIDATES",):', worker_source)
 
 
