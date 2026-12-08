@@ -5177,7 +5177,7 @@ class PortableStorefrontHub(ctk.CTk):
                     setups = list(folder.glob("setup_*.exe"))
                     if setups:
                         title = folder.name.replace(" Offline Installer", "").strip()
-                        gid = f"gog-{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
+                        gid = f"gog-install-{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
                         items.append({
                             "id": gid,
                             "kind": "game",
