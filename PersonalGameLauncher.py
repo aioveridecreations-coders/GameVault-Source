@@ -5012,7 +5012,12 @@ class PortableStorefrontHub(ctk.CTk):
                         continue
                     review_ok, review_rows = tgdb_read_review_records()
                     if review_ok and any(
-                        str(row.get("GameVaultItemID", "")).strip() == item["id"]
+                        str(row.get("GameVaultCategory", "")).strip().casefold()
+                        == str(item.get("category", "")).strip().casefold()
+                        and tgdb_normalize_title(row.get("GameVaultTitle", ""))
+                        == tgdb_normalize_title(item.get("title", ""))
+                        and str(row.get("PlatformID", "")).strip()
+                        == str(tgdb_platform_id(item) or "")
                         and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
                         and tgdb_candidate_path(row) is not None
                         for row in review_rows
@@ -5061,7 +5066,12 @@ class PortableStorefrontHub(ctk.CTk):
                         staged_ids = [
                             row.get("TheGamesDBGameID", "")
                             for row in candidate_rows
-                            if str(row.get("GameVaultItemID", "")).strip() == item["id"]
+                            if str(row.get("GameVaultCategory", "")).strip().casefold()
+                            == str(item.get("category", "")).strip().casefold()
+                            and tgdb_normalize_title(row.get("GameVaultTitle", ""))
+                            == tgdb_normalize_title(item.get("title", ""))
+                            and str(row.get("PlatformID", "")).strip()
+                            == str(tgdb_platform_id(item) or "")
                         ]
                 inventory_status = (
                     "PENDING" if saved or status == "CANDIDATES"
