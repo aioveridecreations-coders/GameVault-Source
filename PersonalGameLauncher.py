@@ -2029,7 +2029,7 @@ def tgdb_scan_allowed_game_targets():
 
     for root_name, prefix, action in (
         ("GOG", "gog", "PLAY"),
-        ("GOG Offline Installer", "gogi", "INSTALL"),
+        ("GOG Offline Installer", "gog-install", "INSTALL"),
     ):
         root = roots[root_name]
         if not root.is_dir():
