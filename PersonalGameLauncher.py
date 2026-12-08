@@ -1935,6 +1935,21 @@ def game_artwork_inventory_roots():
     }
 
 
+def game_artwork_inventory_filter_group(rows, group=None):
+    """Return only inventory rows belonging to the requested fetch menu group."""
+    source_groups = {
+        "PC": {"Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"},
+        "ROMs": {"ROMs"},
+        "Xbox 360": {"Xbox 360"},
+    }
+    if group is None:
+        return list(rows)
+    if group not in source_groups:
+        raise ValueError("Unknown game artwork fetch group: " + str(group))
+    allowed_sources = source_groups[group]
+    return [row for row in rows if str(row.get("Source", "")).strip() in allowed_sources]
+
+
 def game_artwork_inventory_source(item, roots):
     folder = Path(str(item.get("folder_path") or item.get("source_path") or ""))
     for source, root in roots.items():
@@ -3899,7 +3914,7 @@ class PortableStorefrontHub(ctk.CTk):
             height=34,
             fg_color="#2563eb",
             hover_color="#1d4ed8",
-            command=self.start_fetch_game_artwork,
+            command=self.show_game_artwork_menu,
         )
         self.art_btn_games.pack(fill="x", pady=(0, 6))
 
@@ -5005,10 +5020,30 @@ class PortableStorefrontHub(ctk.CTk):
             self.after(0, self.refresh_review_artwork)
             self.after(0, self.schedule_redraw)
 
-    def start_fetch_game_artwork(self, targets=None, automatic=False):
+    def show_game_artwork_menu(self):
+        """Show the three isolated game-artwork fetch groups."""
         if self.art_job_active:
             return
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="PC", command=lambda: self.start_fetch_game_artwork(group="PC"))
+        menu.add_command(label="ROMs", command=lambda: self.start_fetch_game_artwork(group="ROMs"))
+        menu.add_command(label="Xbox 360", command=lambda: self.start_fetch_game_artwork(group="Xbox 360"))
+        self._game_artwork_menu = menu
+        try:
+            menu.tk_popup(
+                self.art_btn_games.winfo_rootx(),
+                self.art_btn_games.winfo_rooty() + self.art_btn_games.winfo_height(),
+            )
+        finally:
+            menu.grab_release()
+
+    def start_fetch_game_artwork(self, targets=None, automatic=False, group=None):
+        if self.art_job_active:
+            return
+        if group not in (None, "PC", "ROMs", "Xbox 360"):
+            raise ValueError("Unknown game artwork fetch group: " + str(group))
         self._pending_game_artwork_targets = list(targets) if targets is not None else None
+        self._game_artwork_group = group
         self._game_artwork_automatic = bool(automatic)
         self._artwork_stop_event.clear()
         self.artwork_fetch_cancellable = True
@@ -5016,11 +5051,11 @@ class PortableStorefrontHub(ctk.CTk):
         self.set_status(
             "Starting artwork search for newly discovered games..."
             if automatic
-            else "Starting TheGamesDB game-artwork scan • Games folders only • Music is excluded"
+            else (f"Starting {group} game-artwork fetch..." if group else "Starting full game-artwork fetch...")
         )
-        threading.Thread(target=self._fetch_game_artwork_worker, daemon=True).start()
+        threading.Thread(target=self._fetch_game_artwork_worker, args=(group,), daemon=True).start()
 
-    def _fetch_game_artwork_worker(self):
+    def _fetch_game_artwork_worker(self, group=None):
         scanned = matched = staged = no_results = download_errors = api_errors = 0
         provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0}
         try:
@@ -5057,6 +5092,7 @@ class PortableStorefrontHub(ctk.CTk):
             inventory_ok, inventory_rows = game_artwork_inventory_read(GAME_ARTWORK_INVENTORY_FILE)
             if not inventory_ok:
                 raise RuntimeError("Game artwork inventory failed read-back verification.")
+            inventory_rows = game_artwork_inventory_filter_group(inventory_rows, group)
 
             requested_ids = (
                 {str(item.get("id", "")).strip() for item in requested_targets}
@@ -5096,7 +5132,7 @@ class PortableStorefrontHub(ctk.CTk):
                     break
                 processed = index
                 self.after(0, lambda i=index, n=scanned:
-                    self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
+                    self.art_btn_games.configure(text=f"⏳ {group or 'Games'} {i}/{n}"))
                 provider = item["provider"]
                 provider_counts[provider] += 1
 
@@ -5198,7 +5234,7 @@ class PortableStorefrontHub(ctk.CTk):
             stopped_early = self._artwork_stop_event.is_set()
             summary_text = (
                 (f"FETCH STOPPED BY USER after {processed}/{scanned} targets.\n\n" if stopped_early else "")
-                + f"Scan targets: {scanned}\n\n"
+                + f"Fetch group: {group or 'All'}\nScan targets: {scanned}\n\n"
                 f"By library / system:\n{breakdown_text}\n\n"
                 f"Artwork results:\n"
                 f"  Matched: {matched}\n"
@@ -5214,7 +5250,7 @@ class PortableStorefrontHub(ctk.CTk):
                 + "Review candidates before selecting."
             )
             self.set_status(
-                f"Game artwork fetch {'stopped' if stopped_early else 'complete'} — processed {processed}/{scanned} targets, {matched} matched, {staged} staged. See scan breakdown."
+                f"{group or 'Game'} artwork fetch {'stopped' if stopped_early else 'complete'} — processed {processed}/{scanned} targets, {matched} matched, {staged} staged. See scan breakdown."
             )
             self.after(
                 0,
