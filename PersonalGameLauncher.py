@@ -1938,8 +1938,8 @@ def game_artwork_inventory_records(targets):
             "FullPath": full_path,
             "Source": source,
             "Platform": str(item.get("system", "") or item.get("category", "") or ""),
+            "ArtworkStatus": "APPROVED" if tgdb_valid_image(HDD_ART / f"{item_id}.jpg") else "PENDING",
             "Provider": provider,
-            "ArtworkStatus": "PENDING",
             "ArtworkKey": artwork_key,
         })
     records.sort(key=lambda row: (row["Source"].casefold(), row["Platform"].casefold(), row["GameTitle"].casefold(), row["FullPath"].casefold()))
@@ -1969,8 +1969,8 @@ def read_game_artwork_inventory(path):
             "id": row.get("GameVaultItemID", ""),
             "kind": "game",
             "title": row.get("GameTitle", ""),
-            "category": row.get("Source", ""),
-            "system": row.get("Platform", ""),
+            "category": ("Amazon" if row.get("Source") == "Amazon Games" else "GOG" if row.get("Source") in ("GOG", "GOG Offline Installer") else "PC Mod" if row.get("Source") == "The Simpsons Hit and Run" else "Xbox 360" if row.get("Source") == "Xbox 360" else "Emulation"),
+            "system": row.get("Platform", "") if row.get("Source") in ("ROMs", "Xbox 360") else "",
             "source_path": row.get("FullPath", ""),
             "folder_path": row.get("FullPath", ""),
             "provider": row.get("Provider", ""),
