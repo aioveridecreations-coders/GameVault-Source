@@ -136,5 +136,50 @@ class GameArtworkInventoryTests(unittest.TestCase):
         self.assertEqual(rows, [])
 
 
+
+
+class ArtworkProviderFailureTests(unittest.TestCase):
+    def test_libretro_uses_only_real_directory_entries(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "libretro_fetch_and_stage"
+        )
+        namespace = {
+            "LIBRETRO_SYSTEM_REPOS": {"NES": "Nintendo_-_Nintendo_Entertainment_System"},
+            "libretro_boxart_index": lambda repo: [{"name": "Known Game.png", "type": "file"}],
+            "libretro_candidate_matches": lambda item, entries: (
+                namespace["seen"].extend(entries) or []
+            ),
+            "provider_build_records": lambda *args: [],
+            "provider_merge_review_records": lambda *args: True,
+            "seen": [],
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        status, matched, staged = namespace["libretro_fetch_and_stage"](
+            {"system": "NES", "title": "Missing Game"}
+        )
+        self.assertEqual((status, matched, staged), ("EMPTY", 0, 0))
+        self.assertEqual(namespace["seen"], [{"name": "Known Game.png", "type": "file"}])
+
+    def test_provider_download_exceptions_are_reported(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("def provider_build_records(")
+        end = source.index("\\ndef libretro_fetch_and_stage(", start)
+        function_source = source[start:end]
+        self.assertIn("except Exception as exc:", function_source)
+        self.assertIn("error_details.append", function_source)
+        self.assertIn("image download failed", function_source)
+
+    def test_empty_search_is_not_counted_as_provider_api_error(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("def _fetch_game_artwork_worker(")
+        end = source.index("\\ndef start_fetch_media_artwork(", start)
+        worker_source = source[start:end]
+        self.assertIn('if status == "EMPTY":', worker_source)
+        self.assertIn('"CDN_ERROR", "UNSUPPORTED", "MANIFEST_ERROR", "ERROR",', worker_source)
+        self.assertNotIn('elif status not in ("CANDIDATES",):', worker_source)
+
+
 if __name__ == "__main__":
     unittest.main()
