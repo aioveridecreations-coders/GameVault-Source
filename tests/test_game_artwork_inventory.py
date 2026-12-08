@@ -293,7 +293,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
     def test_stop_request_does_not_delete_or_reset_candidate_manifests(self):
         source = SOURCE.read_text(encoding="utf-8")
         stop_start = source.index("    def stop_artwork_fetch(self):")
-        stop_end = source.index("\\n    def _set_artwork_job_buttons", stop_start)
+        stop_end = source.index("\n    def _set_artwork_job_buttons", stop_start)
         stop_method = source[stop_start:stop_end]
         self.assertIn("self._artwork_stop_event.set()", stop_method)
         self.assertNotIn("unlink(", stop_method)
