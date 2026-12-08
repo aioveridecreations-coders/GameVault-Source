@@ -718,6 +718,8 @@ TGDB_APPROVAL_FILE = TGDB_CONFIG_DIR / "Artwork-Candidate-Selection.csv"
 TGDB_KEY_FILE = TGDB_CONFIG_DIR / "thegamesdb.key"
 TGDB_IMAGE_BASE = "https://cdn.thegamesdb.net/images/medium/"
 TGDB_API_BASE = "https://api.thegamesdb.net/v1.1"
+TGDB_MIN_REQUEST_INTERVAL = 1.5
+TGDB_LAST_REQUEST_AT = 0.0
 TGDB_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "TheGamesDB"
 TGDB_REVIEW_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Reviews"
 TGDB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "TheGamesDB-Artwork-Candidates.csv"
@@ -1635,8 +1637,36 @@ def tgdb_search_and_stage(item: dict, error_details=None):
         request = urllib.request.Request(
             url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
         )
-        with urllib.request.urlopen(request, timeout=25) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        # TheGamesDB can throttle bursts. Space requests and retry temporary
+        # 429/503 responses with bounded backoff; never retry bad input or auth errors.
+        global TGDB_LAST_REQUEST_AT
+        for attempt in range(3):
+            elapsed = time.monotonic() - TGDB_LAST_REQUEST_AT
+            if elapsed < TGDB_MIN_REQUEST_INTERVAL:
+                time.sleep(TGDB_MIN_REQUEST_INTERVAL - elapsed)
+            try:
+                with urllib.request.urlopen(request, timeout=25) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                TGDB_LAST_REQUEST_AT = time.monotonic()
+                break
+            except Exception as request_exc:
+                TGDB_LAST_REQUEST_AT = time.monotonic()
+                status_code = getattr(request_exc, "code", None)
+                if status_code not in (429, 503) or attempt >= 2:
+                    raise
+                retry_after = ""
+                headers = getattr(request_exc, "headers", None)
+                if headers is not None:
+                    retry_after = str(headers.get("Retry-After", "") or "").strip()
+                try:
+                    delay = max(1.0, min(60.0, float(retry_after)))
+                except (TypeError, ValueError):
+                    delay = (5.0, 15.0)[attempt]
+                note(
+                    f"TheGamesDB rate limit (HTTP {status_code}); "
+                    f"retrying after {delay:g}s ({attempt + 1}/2)."
+                )
+                time.sleep(delay)
     except Exception as exc:
         note(f"TheGamesDB request failed: {type(exc).__name__}: {exc}")
         return "API_ERROR", 0, 0, 0
@@ -2366,8 +2396,8 @@ def libretro_direct_candidate_entries(item, repo):
 
 
 def libretro_boxart_index(repo):
-    """Read the public Libretro thumbnail directory, not GitHub's REST API."""
-    cache_path = LIBRETRO_METADATA_DIR / f"{repo}-CDN-Named_Boxarts.json"
+    """Read the official Libretro per-system GitHub tree; the thumbnail CDN is unavailable."""
+    cache_path = LIBRETRO_METADATA_DIR / f"{repo}-GitHub-Named_Boxarts.json"
     if cache_path.is_file():
         try:
             if time.time() - cache_path.stat().st_mtime < 7 * 24 * 60 * 60:
@@ -2377,38 +2407,57 @@ def libretro_boxart_index(repo):
         except Exception:
             pass
 
-    folder = urllib.parse.quote(libretro_cdn_folder(repo), safe="-")
-    url = f"https://thumbnails.libretro.com/{folder}/Named_Boxarts/"
+    # One cached tree request per console repository, rather than one API call per game.
+    # Artwork itself is downloaded from the official repository's raw file URLs.
+    url = (
+        "https://api.github.com/repos/libretro-thumbnails/"
+        + urllib.parse.quote(str(repo), safe="-_")
+        + "/git/trees/master?recursive=1"
+    )
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"},
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "GameVault/2.1",
+        },
     )
-    with urllib.request.urlopen(request, timeout=45) as response:
-        page = response.read().decode("utf-8", errors="replace")
+    with urllib.request.urlopen(request, timeout=60) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+
+    tree = payload.get("tree", []) if isinstance(payload, dict) else []
+    if not isinstance(tree, list):
+        raise RuntimeError("Libretro GitHub returned an invalid repository tree.")
+    if payload.get("truncated"):
+        raise RuntimeError(f"Libretro GitHub tree was truncated for {repo}; refusing an incomplete index.")
 
     entries = []
-    for href in re.findall(r'''(?i)href\s*=\s*["']([^"']+)["']''', page):
-        href = html.unescape(href).strip()
-        if not href or href.startswith(("?", "#", "../", "/")):
+    for node in tree:
+        if not isinstance(node, dict) or node.get("type") != "blob":
             continue
-        name = urllib.parse.unquote(href.rsplit("/", 1)[-1])
-        if Path(name).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        path = str(node.get("path", "")).strip()
+        if not path.startswith("Named_Boxarts/"):
             continue
+        name = path.rsplit("/", 1)[-1]
+        if Path(name).suffix.lower() != ".png":
+            continue
+        raw_path = urllib.parse.quote(path, safe="/()'!._-")
         entries.append({
             "name": name,
             "type": "file",
-            "download_url": urllib.parse.urljoin(url, href),
+            "download_url": (
+                f"https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{raw_path}"
+            ),
         })
 
     if not entries:
-        raise RuntimeError("Libretro thumbnail directory returned no image entries.")
+        raise RuntimeError(f"Libretro GitHub repository {repo} returned no Named_Boxarts PNG files.")
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", newline="",
-            prefix="gamevault-libretro-cdn-", suffix=".tmp",
+            prefix="gamevault-libretro-github-", suffix=".tmp",
             dir=str(cache_path.parent), delete=False
         ) as stream:
             temp_path = Path(stream.name)
