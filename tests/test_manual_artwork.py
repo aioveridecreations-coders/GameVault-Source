@@ -3,12 +3,12 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import tempfile
+import zlib
 import time
 import unittest
 from pathlib import Path
-
-from PIL import Image
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
@@ -20,6 +20,34 @@ HELPER_NAMES = {
     "manual_artwork_rejected_cache_matches", "manual_artwork_clear_rejection",
     "manual_artwork_restore_previous",
 }
+
+
+def write_test_png(path, seed=0):
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
+
+    width = height = 96
+    rows = []
+    for y in range(height):
+        row = bytearray([0])
+        for x in range(width):
+            row.extend((
+                (x * 17 + y * 3 + seed) % 256,
+                (x * 5 + y * 19 + seed * 3) % 256,
+                (x * 11 + y * 7 + seed * 5) % 256,
+            ))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    payload = (
+        b"\\x89PNG\\r\\n\\x1a\\n"
+        + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+    path.write_bytes(payload)
 
 
 def load_manual_artwork_helpers(root):
@@ -57,13 +85,7 @@ class ManualArtworkTests(unittest.TestCase):
             "title": "Example Game", "media_type": "",
         }
         self.image = Path(self.temp.name) / "manual.png"
-        image = Image.new("RGB", (96, 96))
-        pixels = [
-            ((x * 17 + y * 3) % 256, (x * 5 + y * 19) % 256, (x * 11 + y * 7) % 256)
-            for y in range(96) for x in range(96)
-        ]
-        image.putdata(pixels)
-        image.save(self.image, format="PNG")
+        write_test_png(self.image)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -121,12 +143,7 @@ class ManualArtworkTests(unittest.TestCase):
         first = Path(self.temp.name) / "first.png"
         second = Path(self.temp.name) / "second.png"
         shutil.copy2(self.image, first)
-        image_two = Image.new("RGB", (96, 96))
-        image_two.putdata([
-            ((x * 13 + y * 9 + 31) % 256, (x * 7 + y * 23 + 17) % 256, (x * 19 + y * 5 + 43) % 256)
-            for y in range(96) for x in range(96)
-        ])
-        image_two.save(second, format="PNG")
+        write_test_png(second, seed=71)
         self.assertTrue(h["manual_artwork_set"](self.item, first))
         first_path = h["manual_artwork_path"](self.item)
         self.assertTrue(h["manual_artwork_set"](self.item, second))
