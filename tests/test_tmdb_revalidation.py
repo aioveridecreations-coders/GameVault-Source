@@ -660,7 +660,7 @@ class ROMDiscoveryTests(unittest.TestCase):
         )
         items = self.scan(self.root / "PSX", "PSX")
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["title"], "Brain Lara Cricket")
+        self.assertEqual(items[0]["title"], "Brian Lara Cricket")
         self.assertEqual(items[0]["rom_path"], str(cue))
         self.assertEqual(set(items[0]["rom_paths"]), {str(track1), str(track2), str(cue)})
 
