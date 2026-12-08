@@ -627,6 +627,8 @@ class ROMDiscoveryTests(unittest.TestCase):
         self.assertEqual(items[0]["rom_path"], str(rom))
         self.assertEqual(items[0]["launch_action"], "PLAY")
         self.assertEqual(items[0]["source_path"], str(rom.parent))
+        self.assertEqual(items[0]["id"], "emu-ps2-grand-theft-auto-san-andreas-usa")
+        self.assertEqual(items[0]["artwork_key"], "ps2:grand-theft-auto-san-andreas")
 
     def test_groups_xbox_multidisc_folder_as_one_game(self):
         disc1 = self.make_file("Xbox/Max Payne 3/Disc 1/Max Payne 3 Disc 1.iso")
