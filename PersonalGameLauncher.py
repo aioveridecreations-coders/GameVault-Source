@@ -721,8 +721,6 @@ TGDB_API_BASE = "https://api.thegamesdb.net/v1.1"
 TGDB_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "TheGamesDB"
 TGDB_REVIEW_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Reviews"
 TGDB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "TheGamesDB-Artwork-Candidates.csv"
-GAME_ARTWORK_INVENTORY_FILE = TGDB_REVIEW_DIR / "Game-Artwork-Inventory.csv"
-GAME_ARTWORK_INVENTORY_FIELDS = ("GameVaultItemID", "GameTitle", "FullPath", "Source", "Platform", "Provider", "ArtworkStatus", "ArtworkKey")
 TGDB_REVIEW_FIELDS = (
     "GameVaultItemID", "MediaType", "GameVaultTitle", "GameVaultCategory",
     "SearchTitle", "PlatformID", "TheGamesDBGameID", "CandidateTitle",
@@ -757,9 +755,6 @@ X360DB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "x360db-Artwork-Candidates.csv"
 X360DB_APPROVAL_FILE = TGDB_CONFIG_DIR / "x360db-Artwork-Selection.csv"
 X360DB_METADATA_DIR = HDD_GAMES / "_GameVault" / "Metadata" / "x360db"
 X360DB_INDEX_URL = "https://raw.githubusercontent.com/xenia-manager/x360db/main/games.json"
-WEB_SEARCH_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "Web Search"
-WEB_SEARCH_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "Web-Image-Search-Candidates.csv"
-WEB_SEARCH_APPROVAL_FILE = TGDB_CONFIG_DIR / "Web-Image-Search-Selection.csv"
 ART_PROVIDER_CACHE_TTL = 30 * 24 * 60 * 60
 
 LIBRETRO_SYSTEM_REPOS = {
@@ -2110,7 +2105,6 @@ def artwork_provider_config(provider):
     configs = {
         "Libretro": (LIBRETRO_CANDIDATE_DIR, LIBRETRO_REVIEW_MANIFEST_FILE, LIBRETRO_APPROVAL_FILE),
         "x360db": (X360DB_CANDIDATE_DIR, X360DB_REVIEW_MANIFEST_FILE, X360DB_APPROVAL_FILE),
-        "Web Search": (WEB_SEARCH_CANDIDATE_DIR, WEB_SEARCH_REVIEW_MANIFEST_FILE, WEB_SEARCH_APPROVAL_FILE),
     }
     return configs.get(str(provider or "").strip())
 
@@ -2598,64 +2592,6 @@ def x360db_fetch_and_stage(item, error_details=None):
         return "API_ERROR", 0, 0
 
 
-def web_image_search_and_stage(item, error_details=None):
-    """Search Bing Images for PC game box art and stage results for manual review."""
-    title = str(item.get("title", "")).strip()
-    if not title:
-        return "INVALID_INPUT", 0, 0
-    query = f"{title} video game box art cover"
-    url = "https://www.bing.com/images/search?" + urllib.parse.urlencode({
-        "q": query, "form": "HDRSC3", "first": "1",
-    })
-    try:
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            page = response.read().decode("utf-8", errors="replace")
-    except Exception as exc:
-        if error_details is not None:
-            error_details.append(f"Web image search failed for {title}: {type(exc).__name__}: {exc}")
-        return "API_ERROR", 0, 0
-
-    matches = []
-    seen = set()
-    tags = re.findall(r"<a\b[^>]*class=[\"'][^\"']*\biusc\b[^\"']*[\"'][^>]*>", page, re.IGNORECASE)
-    for tag in tags:
-        match = re.search(r"""\bm=["']([^"']+)["']""", tag, re.IGNORECASE)
-        if not match:
-            continue
-        try:
-            metadata = json.loads(html.unescape(match.group(1)))
-        except Exception:
-            continue
-        image_url = str(metadata.get("murl", "")).strip()
-        if not image_url.lower().startswith("https://") or image_url in seen:
-            continue
-        seen.add(image_url)
-        matches.append({
-            "id": str(metadata.get("id", "") or hashlib.sha256(image_url.encode("utf-8")).hexdigest()[:20]),
-            "title": str(metadata.get("t", "") or title),
-            "download_url": image_url,
-        })
-        if len(matches) >= 6:
-            break
-
-    if not matches:
-        return "EMPTY", 0, 0
-    records = provider_build_records("Web Search", item, matches, error_details)
-    if records and not provider_merge_review_records("Web Search", records):
-        if error_details is not None:
-            error_details.append("Web image candidates could not be saved to the review manifest.")
-        return "MANIFEST_ERROR", len(matches), 0
-    if not records and error_details is not None and not error_details:
-        error_details.append(f"Bing returned {len(matches)} image result(s), but none passed image validation.")
-    return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
-
 
 def provider_approved_record(provider, item):
     config = artwork_provider_config(provider)
@@ -2854,12 +2790,10 @@ def archive_and_clear_artwork_review_queue():
         (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv"),
         (LIBRETRO_REVIEW_MANIFEST_FILE, archive_root / "Libretro-Artwork-Candidates.csv"),
         (X360DB_REVIEW_MANIFEST_FILE, archive_root / "x360db-Artwork-Candidates.csv"),
-        (WEB_SEARCH_REVIEW_MANIFEST_FILE, archive_root / "Web-Image-Search-Candidates.csv"),
         (TMDB_CANDIDATE_DIR, archive_root / "Candidates" / "TMDB"),
         (TGDB_CANDIDATE_DIR, archive_root / "Candidates" / "TheGamesDB"),
         (LIBRETRO_CANDIDATE_DIR, archive_root / "Candidates" / "Libretro"),
         (X360DB_CANDIDATE_DIR, archive_root / "Candidates" / "x360db"),
-        (WEB_SEARCH_CANDIDATE_DIR, archive_root / "Candidates" / "Web Search"),
     )
     copied = []
     try:
@@ -2897,8 +2831,7 @@ def archive_and_clear_artwork_review_queue():
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        web_ok, web_rows = provider_read_review_records("Web Search")
-        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not web_ok:
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
             raise RuntimeError("A review manifest could not be read; nothing was cleared.")
 
         # Remove only pending/undecided review rows. Preserve every SELECTED,
@@ -2921,22 +2854,16 @@ def archive_and_clear_artwork_review_queue():
             row for row in x360db_rows
             if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")
         ]
-        web_kept = [
-            row for row in web_rows
-            if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")
-        ]
         tmdb_had_file = TMDB_REVIEW_MANIFEST_FILE.exists()
         tgdb_had_file = TGDB_REVIEW_MANIFEST_FILE.exists()
         libretro_had_file = LIBRETRO_REVIEW_MANIFEST_FILE.exists()
         x360db_had_file = X360DB_REVIEW_MANIFEST_FILE.exists()
-        web_had_file = WEB_SEARCH_REVIEW_MANIFEST_FILE.exists()
         if not tmdb_write_csv_atomic(TMDB_REVIEW_MANIFEST_FILE, tmdb_kept, TMDB_MANIFEST_FIELDS):
             raise RuntimeError("Could not clear pending TMDB rows.")
         write_specs = (
             (TGDB_REVIEW_MANIFEST_FILE, tgdb_kept, TGDB_REVIEW_FIELDS),
             (LIBRETRO_REVIEW_MANIFEST_FILE, libretro_kept, ART_PROVIDER_FIELDS),
             (X360DB_REVIEW_MANIFEST_FILE, x360db_kept, ART_PROVIDER_FIELDS),
-            (WEB_SEARCH_REVIEW_MANIFEST_FILE, web_kept, ART_PROVIDER_FIELDS),
         )
         if not all(tgdb_write_csv_atomic(path, rows, fields) for path, rows, fields in write_specs):
             restore_specs = (
@@ -2944,7 +2871,6 @@ def archive_and_clear_artwork_review_queue():
                 (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv", tgdb_had_file),
                 (LIBRETRO_REVIEW_MANIFEST_FILE, archive_root / "Libretro-Artwork-Candidates.csv", libretro_had_file),
                 (X360DB_REVIEW_MANIFEST_FILE, archive_root / "x360db-Artwork-Candidates.csv", x360db_had_file),
-                (WEB_SEARCH_REVIEW_MANIFEST_FILE, archive_root / "Web-Image-Search-Candidates.csv", web_had_file),
             )
             for original, backup, existed in restore_specs:
                 if existed and backup.is_file():
@@ -4462,7 +4388,6 @@ class PortableStorefrontHub(ctk.CTk):
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        web_ok, web_rows = provider_read_review_records("Web Search")
         if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not web_ok:
             ctk.CTkLabel(
                 self.review_frame,
@@ -4482,7 +4407,7 @@ class PortableStorefrontHub(ctk.CTk):
                 record = dict(row)
                 record["Provider"] = "TheGamesDB"
                 pending.append(record)
-        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows), ("Web Search", web_rows)):
+        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows)):
             for row in rows:
                 if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                     record = dict(row)
@@ -4502,7 +4427,6 @@ class PortableStorefrontHub(ctk.CTk):
                  f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}  •  "
                  f"Libretro: {sum(1 for r in pending if r['Provider'] == 'Libretro')}  •  "
                  f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}  •  "
-                 f"Web Search: {sum(1 for r in pending if r['Provider'] == 'Web Search')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         )
         self.review_count_label.pack(anchor="w", pady=(4, 0))
@@ -4785,7 +4709,7 @@ class PortableStorefrontHub(ctk.CTk):
         if source is None:
             return False
 
-        if provider in ("TheGamesDB", "Libretro", "x360db", "Web Search"):
+        if provider in ("TheGamesDB", "Libretro", "x360db"):
             item_id = str(candidate.get("GameVaultItemID", "")).strip()
             return bool(item_id) and copy_artwork_to_cache(
                 source, HDD_ART / f"{item_id}.jpg"
@@ -4812,7 +4736,7 @@ class PortableStorefrontHub(ctk.CTk):
         provider = str(record.get("Provider", "TMDB")).strip()
         if provider == "TheGamesDB":
             return ("TheGamesDB",) + tgdb_candidate_key(record)
-        if provider in ("Libretro", "x360db", "Web Search"):
+        if provider in ("Libretro", "x360db"):
             return (provider,) + provider_candidate_key(record)
         return ("TMDB",) + tmdb_candidate_record_key(record)
 
@@ -4822,7 +4746,6 @@ class PortableStorefrontHub(ctk.CTk):
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        web_ok, web_rows = provider_read_review_records("Web Search")
         if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not web_ok:
             # Keep the visible queue intact if its manifests cannot be re-read.
             return
@@ -4832,7 +4755,6 @@ class PortableStorefrontHub(ctk.CTk):
         pending_tgdb = 0
         pending_libretro = 0
         pending_x360db = 0
-        pending_web = 0
         for row in tmdb_rows:
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TMDB",) + tmdb_candidate_record_key(row))
@@ -4844,13 +4766,6 @@ class PortableStorefrontHub(ctk.CTk):
         for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows), ("Web Search", web_rows)):
             for row in rows:
                 if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
-                    pending_keys.add((provider,) + provider_candidate_key(row))
-                    if provider == "Libretro":
-                        pending_libretro += 1
-                    elif provider == "x360db":
-                        pending_x360db += 1
-                    else:
-                        pending_web += 1
 
         for card_key, entry in list(self.review_card_widgets.items()):
             if card_key in pending_keys:
@@ -4876,13 +4791,12 @@ class PortableStorefrontHub(ctk.CTk):
                         pass
                 self.review_group_card_counts.pop(group_key, None)
 
-        total_pending = pending_tmdb + pending_tgdb + pending_libretro + pending_x360db + pending_web
+        total_pending = pending_tmdb + pending_tgdb + pending_libretro + pending_x360db
         if self.review_count_label is not None:
             self.review_count_label.configure(
                 text=f"{total_pending} pending candidate(s)  •  "
                      f"TMDB: {pending_tmdb}  •  TheGamesDB: {pending_tgdb}  •  "
                      f"Libretro: {pending_libretro}  •  x360db: {pending_x360db}  •  "
-                     f"Web Search: {pending_web}"
             )
         if total_pending == 0 and self.review_empty_label is None:
             self.review_empty_label = ctk.CTkLabel(
