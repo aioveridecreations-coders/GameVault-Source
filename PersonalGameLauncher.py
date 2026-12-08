@@ -371,9 +371,16 @@ def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
         if not title or not files:
             return
         primary = rom_choose_primary_file(files)
-        slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-") or "game"
+        # Preserve the former ROM-filename-derived ID so existing approved artwork
+        # manifests and cache files continue to match after folder-based discovery.
+        legacy_slug = (
+            re.sub(r"[^a-z0-9]+", "-", primary.stem.casefold()).strip("-")
+            or re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
+            or "game"
+        )
+        title_slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-") or "game"
         prefix = "x360" if system.casefold() == "xbox 360" else f"emu-{system.casefold()}"
-        item_id = f"{prefix}-{slug}"
+        item_id = f"{prefix}-{legacy_slug}"
         source_paths = sorted({str(path) for path in files}, key=str.casefold)
         size_bytes = sum(path.stat().st_size for path in files if path.is_file())
         item = {
@@ -389,7 +396,7 @@ def scan_rom_system_directory(system_root: Path, system: str, extensions=None):
             "source_path": str(game_folder),
             "source_paths": source_paths,
             "launch_action": "PLAY",
-            "artwork_key": f"{system.casefold()}:{slug}",
+            "artwork_key": f"{system.casefold()}:{title_slug}",
             "size_gb": round(size_bytes / (1024 ** 3), 2),
         }
         existing = targets.get(item_id)
