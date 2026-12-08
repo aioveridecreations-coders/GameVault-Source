@@ -152,6 +152,28 @@ class TMDBPendingRevalidationTests(unittest.TestCase):
         self.assertEqual(plan[0]["index"], 0)
 
 
+class TheGamesDBPlatformMatchTests(unittest.TestCase):
+    def test_xbox_360_search_rejects_same_title_on_ps3(self):
+        item = {"title": "Adventure Island II", "category": "Xbox 360"}
+        xbox = {"game_title": "Adventure Island II", "platform": "15"}
+        ps3 = {"game_title": "Adventure Island II", "platform": "12"}
+        self.assertTrue(HELPERS_TGDB["tgdb_game_matches_item"](item, xbox))
+        self.assertFalse(HELPERS_TGDB["tgdb_game_matches_item"](item, ps3))
+
+    def test_subtitle_or_regional_title_variant_is_not_a_match(self):
+        item = {"title": "Adventure Island II", "category": "Xbox 360"}
+        variant = {"game_title": "Adventure Island II: Lost in Time", "platform": "15"}
+        self.assertFalse(HELPERS_TGDB["tgdb_game_matches_item"](item, variant))
+
+    def test_unknown_platform_fails_closed(self):
+        item = {"title": "Adventure Island II", "category": "Unknown Platform"}
+        game = {"game_title": "Adventure Island II", "platform": "15"}
+        self.assertFalse(HELPERS_TGDB["tgdb_game_matches_item"](item, game))
+
+
+HELPERS_TGDB = load_tgdb_helpers()
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -159,6 +181,9 @@ if __name__ == "__main__":
 
 TGDB_SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
 TGDB_FUNCTIONS = {
+    "tgdb_normalize_title",
+    "tgdb_platform_id",
+    "tgdb_game_matches_item",
     "tgdb_read_review_records",
     "tgdb_write_csv_atomic",
     "tgdb_candidate_key",
@@ -185,6 +210,7 @@ def load_tgdb_helpers():
 
     namespace = {
         "Path": Path,
+        "re": re,
         "csv": csv,
         "os": os,
         "tempfile": tempfile,
