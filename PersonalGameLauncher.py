@@ -736,7 +736,7 @@ GAME_ARTWORK_INVENTORY_FILE = (
 GAME_ARTWORK_INVENTORY_FIELDS = (
     "GameVaultItemID", "GameTitle", "Source", "Platform", "FolderPath",
     "LaunchAction", "ArtworkProvider", "TheGamesDBPlatformID",
-    "ArtworkIdentity", "ArtworkStatus",
+    "TheGamesDBGameID", "ArtworkIdentity", "ArtworkStatus",
 )
 
 # Additional game-artwork providers. Each provider has an isolated candidate,
@@ -1997,9 +1997,8 @@ def game_artwork_inventory_records(targets, roots, approved_ids=()):
             platform = category
         platform_id = tgdb_platform_id(item) if provider == "TheGamesDB" else ""
         identity_text = artwork_provider_normalize_title(title)
-        identity = hashlib.sha256(
-            f"{provider}|{platform.casefold()}|{identity_text}".encode("utf-8")
-        ).hexdigest()[:20]
+        approval_identity = f"{provider}|{platform.casefold()}|{identity_text}"
+        identity = hashlib.sha256(approval_identity.encode("utf-8")).hexdigest()[:20]
         action = str(item.get("launch_action") or (
             "INSTALL" if source == "GOG Offline Installer" else "PLAY"
         )).upper()
@@ -2016,8 +2015,13 @@ def game_artwork_inventory_records(targets, roots, approved_ids=()):
             "LaunchAction": action,
             "ArtworkProvider": provider,
             "TheGamesDBPlatformID": str(platform_id or ""),
+            "TheGamesDBGameID": "",
             "ArtworkIdentity": identity,
-            "ArtworkStatus": "APPROVED" if item_id in approved_ids else "PENDING",
+            "ArtworkStatus": (
+                "APPROVED"
+                if item_id in approved_ids or approval_identity in approved_ids
+                else "PENDING"
+            ),
         })
     rows.sort(key=lambda row: (
         row["Source"].casefold(), row["Platform"].casefold(),
@@ -4865,11 +4869,24 @@ class PortableStorefrontHub(ctk.CTk):
                 if approval_path.is_file():
                     try:
                         with approval_path.open("r", encoding="utf-8-sig", newline="") as stream:
-                            approved_ids.update(
-                                str(row.get("GameVaultItemID", "")).strip()
-                                for row in csv.DictReader(stream)
-                                if str(row.get("SelectionStatus", "")).strip().upper() == "SELECTED"
-                            )
+                            approval_rows = list(csv.DictReader(stream))
+                        for approval in approval_rows:
+                            if str(approval.get("SelectionStatus", "")).strip().upper() != "SELECTED":
+                                continue
+                            approved_id = str(approval.get("GameVaultItemID", "")).strip()
+                            if approved_id:
+                                approved_ids.add(approved_id)
+                            if approval_path == TGDB_APPROVAL_FILE:
+                                approved_title = artwork_provider_normalize_title(
+                                    approval.get("GameVaultTitle", "")
+                                )
+                                approved_platform = str(
+                                    approval.get("GameVaultCategory", "")
+                                ).strip().casefold()
+                                if approved_title and approved_platform:
+                                    approved_ids.add(
+                                        f"TheGamesDB|{approved_platform}|{approved_title}"
+                                    )
                     except Exception:
                         pass
             inventory = game_artwork_inventory_records(
