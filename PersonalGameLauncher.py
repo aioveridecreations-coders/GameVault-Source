@@ -4501,7 +4501,8 @@ class PortableStorefrontHub(ctk.CTk):
                  f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
                  f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}  •  "
                  f"Libretro: {sum(1 for r in pending if r['Provider'] == 'Libretro')}  •  "
-                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}",
+                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}  •  "
+                 f"Web Search: {sum(1 for r in pending if r['Provider'] == 'Web Search')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         )
         self.review_count_label.pack(anchor="w", pady=(4, 0))
@@ -5126,7 +5127,7 @@ class PortableStorefrontHub(ctk.CTk):
                             status = "DOWNLOAD_ERROR"
                             failed += 1
                         elif web_status == "API_ERROR":
-                            api_errors += 1
+                            status = "API_ERROR"
                 else:
                     approved_record = provider_approved_record(provider, item)
                     if approved_record is not None:
