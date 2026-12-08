@@ -291,6 +291,7 @@ TGDB_RECOVERY_FUNCTIONS = {
     "tgdb_normalize_title",
     "tgdb_title_is_relevant",
     "tgdb_platform_id",
+    "tgdb_game_matches_item",
     "tgdb_recovery_records_from_payload",
 }
 
