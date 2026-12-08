@@ -1,0 +1,34 @@
+name: GameVault source syntax check
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - artwork-review-fix-20261208
+  workflow_dispatch:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Compile launcher source
+        run: python -m py_compile PersonalGameLauncher.py
+      - name: Run TMDB revalidation regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Package tested GameVault source
+        uses: actions/upload-artifact@v4
+        with:
+          name: gamevault-discovery-source-${{ github.sha }}
+          path: |
+            PersonalGameLauncher.py
+            tests/test_tmdb_revalidation.py
+          if-no-files-found: error
+          retention-days: 14
+
+# Re-run source syntax validation after the latest launcher update.
