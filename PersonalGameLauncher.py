@@ -310,7 +310,8 @@ def rom_choose_primary_file(files) -> Path:
         ".wbfs": 5, ".wad": 6, ".zip": 7, ".7z": 8, ".nds": 9,
         ".3ds": 10, ".n64": 11, ".z64": 12, ".v64": 13, ".sfc": 14,
         ".smc": 15, ".nes": 16, ".gba": 17, ".gb": 18, ".gbc": 19,
-        ".md": 20, ".gen": 21, ".bin": 22, ".xex": 23,
+        ".md": 20, ".gen": 21, ".smd": 22, ".gdi": 23, ".cdi": 24,
+        ".gcm": 25, ".pbp": 26, ".bin": 27, ".xex": 28,
     }
 
     def sort_key(path):
