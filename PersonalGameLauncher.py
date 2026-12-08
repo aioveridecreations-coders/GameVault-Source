@@ -2612,9 +2612,9 @@ def libretro_fetch_and_stage(item, error_details=None):
         entries = []
         index_error = str(exc)
         if error_details is not None:
-            error_details.append(f"Libretro CDN directory request failed for {repo}: {type(exc).__name__}: {exc}")
+            error_details.append(f"Libretro GitHub artwork index request failed for {repo}: {type(exc).__name__}: {exc}")
     # Never manufacture a match from a guessed URL. Only filenames returned by
-    # the real CDN directory index are eligible for matching and download.
+    # the official GitHub artwork tree are eligible for matching and download.
     matches = libretro_candidate_matches(item, entries)
     if not matches:
         return ("CDN_ERROR" if index_error and not entries else "EMPTY"), 0, 0
