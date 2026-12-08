@@ -4388,7 +4388,7 @@ class PortableStorefrontHub(ctk.CTk):
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not web_ok:
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
             ctk.CTkLabel(
                 self.review_frame,
                 text="Could not read one of the artwork review manifests. No changes were made.",
@@ -4426,7 +4426,7 @@ class PortableStorefrontHub(ctk.CTk):
                  f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
                  f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}  •  "
                  f"Libretro: {sum(1 for r in pending if r['Provider'] == 'Libretro')}  •  "
-                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}  •  "
+                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         )
         self.review_count_label.pack(anchor="w", pady=(4, 0))
@@ -4746,15 +4746,11 @@ class PortableStorefrontHub(ctk.CTk):
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not web_ok:
-            # Keep the visible queue intact if its manifests cannot be re-read.
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
             return
 
         pending_keys = set()
-        pending_tmdb = 0
-        pending_tgdb = 0
-        pending_libretro = 0
-        pending_x360db = 0
+        pending_tmdb = pending_tgdb = pending_libretro = pending_x360db = 0
         for row in tmdb_rows:
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TMDB",) + tmdb_candidate_record_key(row))
@@ -4763,9 +4759,14 @@ class PortableStorefrontHub(ctk.CTk):
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TheGamesDB",) + tgdb_candidate_key(row))
                 pending_tgdb += 1
-        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows), ("Web Search", web_rows)):
+        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows)):
             for row in rows:
                 if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
+                    pending_keys.add((provider,) + provider_candidate_key(row))
+                    if provider == "Libretro":
+                        pending_libretro += 1
+                    else:
+                        pending_x360db += 1
 
         for card_key, entry in list(self.review_card_widgets.items()):
             if card_key in pending_keys:
@@ -4796,7 +4797,7 @@ class PortableStorefrontHub(ctk.CTk):
             self.review_count_label.configure(
                 text=f"{total_pending} pending candidate(s)  •  "
                      f"TMDB: {pending_tmdb}  •  TheGamesDB: {pending_tgdb}  •  "
-                     f"Libretro: {pending_libretro}  •  x360db: {pending_x360db}  •  "
+                     f"Libretro: {pending_libretro}  •  x360db: {pending_x360db}"
             )
         if total_pending == 0 and self.review_empty_label is None:
             self.review_empty_label = ctk.CTkLabel(
@@ -4808,6 +4809,7 @@ class PortableStorefrontHub(ctk.CTk):
         elif total_pending > 0 and self.review_empty_label is not None:
             self.review_empty_label.destroy()
             self.review_empty_label = None
+
 
     def _review_artwork_decision(self, candidate, decision, reason=""):
         provider = str(candidate.get("Provider", "TMDB"))
