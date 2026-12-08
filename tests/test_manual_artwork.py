@@ -18,6 +18,7 @@ HELPER_NAMES = {
     "manual_artwork_is_selected", "manual_artwork_is_rejected",
     "manual_artwork_path", "manual_artwork_set", "manual_artwork_reject",
     "manual_artwork_rejected_cache_matches", "manual_artwork_clear_rejection",
+    "manual_artwork_restore_previous",
 }
 
 
@@ -114,6 +115,20 @@ class ManualArtworkTests(unittest.TestCase):
         )
         self.assertTrue(h["manual_artwork_set"](season_one, self.image))
         self.assertTrue(h["manual_artwork_is_selected"](season_two))
+
+    def test_restore_previous_artwork_recovers_the_prior_manual_image(self):
+        h = self.helpers
+        first = Path(self.temp.name) / "first.png"
+        second = Path(self.temp.name) / "second.png"
+        shutil.copy2(self.image, first)
+        image_two = Image.new("RGB", (96, 96), (240, 10, 20))
+        image_two.save(second, format="PNG")
+        self.assertTrue(h["manual_artwork_set"](self.item, first))
+        first_path = h["manual_artwork_path"](self.item)
+        self.assertTrue(h["manual_artwork_set"](self.item, second))
+        self.assertNotEqual(h["manual_artwork_path"](self.item), first_path)
+        self.assertTrue(h["manual_artwork_restore_previous"](self.item))
+        self.assertEqual(h["manual_artwork_path"](self.item), first_path)
 
     def test_clearing_rejection_removes_stale_rejected_state(self):
         h = self.helpers
