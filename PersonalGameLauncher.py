@@ -2170,7 +2170,7 @@ def libretro_base_title(value):
 
 
 def libretro_candidate_matches(item, entries):
-    """Prefer exact ROM-name matches; otherwise allow identical base titles."""
+    """Return one deterministic best filename match for the ROM title."""
     wanted = artwork_provider_normalize_title(item.get("title", ""))
     if not wanted:
         return []
@@ -2185,14 +2185,23 @@ def libretro_candidate_matches(item, entries):
         if artwork_provider_normalize_title(Path(str(entry.get("name", "")).strip()).stem) == wanted
     ]
     if exact:
-        return exact
-    base = libretro_base_title(item.get("title", ""))
-    if not base:
-        return []
-    return [
-        entry for entry in usable
-        if libretro_base_title(Path(str(entry.get("name", "")).strip()).stem) == base
-    ]
+        matches = exact
+    else:
+        base = libretro_base_title(item.get("title", ""))
+        if not base:
+            return []
+        matches = [
+            entry for entry in usable
+            if libretro_base_title(Path(str(entry.get("name", "")).strip()).stem) == base
+        ]
+
+    # Libretro often stores multiple dump/revision/region variants for one ROM.
+    # Keep review manageable: stage only the first filename in stable lexical
+    # order. This is not an approval; the user still chooses the artwork.
+    return sorted(
+        matches,
+        key=lambda entry: str(entry.get("name", "")).strip().casefold(),
+    )[:1]
 
 
 def x360db_candidate_matches(item, entries):
