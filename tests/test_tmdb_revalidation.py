@@ -593,6 +593,12 @@ def load_rom_discovery_helpers():
             ".cue", ".zip", ".7z", ".gdi", ".cdi", ".gcm", ".pbp", ".xex",
         },
         "is_ignored_folder": ignored_folder,
+        "ROM_COLLECTION_FOLDERS": {
+            "battletoads", "bomberman", "castlevania", "contra", "donkey kong",
+            "double dragon", "kunio-kun (mostly sports)", "mario", "mega man",
+            "ninja gaiden", "play this game two player!", "racing", "sports",
+            "tetris", "tmnt", "zapper", "zelda",
+        },
         "artwork_provider_normalize_title": lambda value: re.sub(
             r"[^a-z0-9]+", " ", str(value or "").casefold()
         ).strip(),
