@@ -550,3 +550,152 @@ class LibretroCdnArtworkTests(unittest.TestCase):
             ),
             [],
         )
+
+
+ROM_DISCOVERY_SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
+ROM_DISCOVERY_FUNCTIONS = {
+    "rom_clean_title",
+    "rom_group_key",
+    "rom_file_groups",
+    "rom_choose_primary_file",
+    "scan_rom_system_directory",
+}
+
+
+def load_rom_discovery_helpers():
+    tree = ast.parse(ROM_DISCOVERY_SOURCE.read_text(encoding="utf-8"))
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in ROM_DISCOVERY_FUNCTIONS
+    ]
+    found = {node.name for node in nodes}
+    if found != ROM_DISCOVERY_FUNCTIONS:
+        raise AssertionError(
+            f"Missing ROM discovery helpers: {sorted(ROM_DISCOVERY_FUNCTIONS - found)}"
+        )
+
+    def ignored_folder(path):
+        name = Path(path).name
+        return (
+            name.startswith("_")
+            or name.startswith(".")
+            or name.casefold() in {"system volume information", "$recycle.bin"}
+        )
+
+    namespace = {
+        "re": re,
+        "os": os,
+        "Path": Path,
+        "ROM_EXTENSIONS": {
+            ".iso", ".chd", ".cso", ".rvz", ".gcz", ".wbfs", ".wad",
+            ".nds", ".3ds", ".n64", ".z64", ".v64", ".sfc", ".smc",
+            ".nes", ".gba", ".gb", ".gbc", ".md", ".gen", ".bin",
+            ".cue", ".zip", ".7z", ".xex",
+        },
+        "is_ignored_folder": ignored_folder,
+    }
+    exec(
+        compile(ast.Module(body=nodes, type_ignores=[]), str(ROM_DISCOVERY_SOURCE), "exec"),
+        namespace,
+    )
+    return namespace
+
+
+class ROMDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.helpers = load_rom_discovery_helpers()
+        self.scan = self.helpers["scan_rom_system_directory"]
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def make_file(self, relative, content=b"rom"):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def test_recursively_discovers_game_inside_named_folder(self):
+        rom = self.make_file(
+            "PS2/Grand Theft Auto - San Andreas/Grand Theft Auto - San Andreas (USA).chd"
+        )
+        items = self.scan(self.root / "PS2", "PS2")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Grand Theft Auto - San Andreas")
+        self.assertEqual(items[0]["rom_path"], str(rom))
+        self.assertEqual(items[0]["launch_action"], "PLAY")
+        self.assertEqual(items[0]["source_path"], str(rom.parent))
+
+    def test_groups_xbox_multidisc_folder_as_one_game(self):
+        disc1 = self.make_file("Xbox/Max Payne 3/Disc 1/Max Payne 3 Disc 1.iso")
+        disc2 = self.make_file("Xbox/Max Payne 3/Disc 2/Max Payne 3 Disc 2.iso")
+        items = self.scan(self.root / "Xbox", "Xbox 360", extensions={".iso", ".xex"})
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Max Payne 3")
+        self.assertEqual(set(items[0]["rom_paths"]), {str(disc1), str(disc2)})
+        self.assertEqual(items[0]["rom_path"], str(disc1))
+
+    def test_groups_multitrack_psx_game_and_uses_cue_as_launch_descriptor(self):
+        track1 = self.make_file(
+            "PSX/Brain Lara Cricket/Brian Lara Cricket (Europe) (Track 1).bin"
+        )
+        track2 = self.make_file(
+            "PSX/Brain Lara Cricket/Brian Lara Cricket (Europe) (Track 2).bin"
+        )
+        cue = self.make_file(
+            "PSX/Brain Lara Cricket/Brian Lara Cricket (Europe).cue"
+        )
+        items = self.scan(self.root / "PSX", "PSX")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Brain Lara Cricket")
+        self.assertEqual(items[0]["rom_path"], str(cue))
+        self.assertEqual(set(items[0]["rom_paths"]), {str(track1), str(track2), str(cue)})
+
+    def test_keeps_existing_collection_folder_and_lists_each_game(self):
+        self.make_file("NES/Mario/Super Mario Bros. (USA).nes")
+        self.make_file("NES/Mario/Super Mario Bros. 2 (USA).nes")
+        items = self.scan(self.root / "NES", "NES")
+        self.assertEqual(
+            {item["title"] for item in items},
+            {"Super Mario Bros.", "Super Mario Bros. 2"},
+        )
+        self.assertEqual(len(items), 2)
+
+    def test_skips_psp_data_folder_and_bios_directory(self):
+        game = self.make_file("PSP/Patched Game (USA).iso")
+        self.make_file("PSP/PSP/SAVEDATA/ignore.iso")
+        self.make_file("PSP/Bios/should-not-be-a-game.bin")
+        items = self.scan(self.root / "PSP", "PSP")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Patched Game")
+        self.assertEqual(items[0]["rom_path"], str(game))
+
+    def test_ignores_save_state_files_and_unrecognised_extensions(self):
+        self.make_file("SNES/Aladdin/Aladdin (USA).zip")
+        self.make_file("SNES/Aladdin/Aladdin (USA).0A.frz")
+        self.make_file("SNES/Aladdin/Aladdin (USA).srm")
+        self.make_file("SNES/Aladdin/readme.txt")
+        items = self.scan(self.root / "SNES", "SNES")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Aladdin")
+        self.assertEqual(len(items[0]["rom_paths"]), 1)
+
+    def test_loose_roms_in_system_root_are_discovered(self):
+        self.make_file("MD/Aladdin (USA).zip")
+        self.make_file("MD/Mortal Kombat II (World).zip")
+        items = self.scan(self.root / "MD", "MD")
+        self.assertEqual(
+            {item["title"] for item in items},
+            {"Aladdin", "Mortal Kombat II"},
+        )
+
+    def test_rom_clean_title_removes_disc_and_region_suffixes(self):
+        clean = self.helpers["rom_clean_title"]
+        self.assertEqual(clean("Max Payne 3 Disc 2"), "Max Payne 3")
+        self.assertEqual(clean("Aladdin (USA)"), "Aladdin")
+        self.assertEqual(
+            clean("God of War - Chains of Olympus (Europe) (En,Fr,De,Es,It) (PSN)"),
+            "God of War - Chains of Olympus",
+        )
