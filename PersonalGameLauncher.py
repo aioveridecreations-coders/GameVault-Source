@@ -2232,6 +2232,124 @@ def libretro_boxart_index(repo):
 
 
 
+
+def provider_build_records(provider, item, matches):
+    """Download provider matches into an isolated candidate folder and build review rows."""
+    config = artwork_provider_config(provider)
+    if not config or not isinstance(item, dict) or not isinstance(matches, list):
+        return []
+
+    candidate_root = config[0]
+    item_id = str(item.get("id", "") or "").strip()
+    title = str(item.get("title", "") or "").strip()
+    if not item_id or not title:
+        return []
+
+    candidate_root.mkdir(parents=True, exist_ok=True)
+    records = []
+    seen = set()
+
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+
+        artwork_url = str(
+            match.get("download_url", "") or match.get("boxart", "") or ""
+        ).strip()
+        if not artwork_url.lower().startswith(("https://", "http://")):
+            continue
+
+        provider_game_id = str(match.get("id", "") or "").strip()
+        candidate_title = str(
+            match.get("title", "") or match.get("name", "") or title
+        ).strip()
+        if not provider_game_id:
+            provider_game_id = hashlib.sha256(
+                artwork_url.encode("utf-8")
+            ).hexdigest()[:20]
+
+        identity = (provider_game_id, artwork_url)
+        if identity in seen:
+            continue
+        seen.add(identity)
+
+        safe_title = re.sub(
+            r"[^a-zA-Z0-9._-]+", "-", candidate_title
+        ).strip("-")[:70] or "game"
+        safe_provider_id = re.sub(
+            r"[^a-zA-Z0-9._-]+", "-", provider_game_id
+        ).strip("-")[:40] or "candidate"
+        url_hash = hashlib.sha256(artwork_url.encode("utf-8")).hexdigest()[:12]
+        destination = candidate_root / (
+            f"{safe_provider_id}-{safe_title}-{url_hash}.img"
+        )
+
+        if not tgdb_valid_image(destination):
+            temp_path = None
+            try:
+                request = urllib.request.Request(
+                    artwork_url,
+                    headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"},
+                )
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    data = response.read()
+                if not data:
+                    continue
+
+                with tempfile.NamedTemporaryFile(
+                    prefix="gamevault-provider-candidate-",
+                    suffix=".tmp",
+                    dir=str(candidate_root),
+                    delete=False,
+                ) as stream:
+                    temp_path = Path(stream.name)
+                    stream.write(data)
+
+                if not tgdb_valid_image(temp_path):
+                    continue
+
+                if not tgdb_valid_image(destination):
+                    os.replace(str(temp_path), str(destination))
+                    temp_path = None
+            except Exception:
+                continue
+            finally:
+                if temp_path is not None:
+                    try:
+                        temp_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+        if not tgdb_valid_image(destination):
+            continue
+
+        try:
+            relative_image = destination.resolve().relative_to(
+                candidate_root.resolve()
+            ).as_posix()
+        except Exception:
+            continue
+
+        records.append({
+            "GameVaultItemID": item_id,
+            "MediaType": "GAMES",
+            "GameVaultTitle": title,
+            "GameVaultCategory": str(item.get("category", "") or ""),
+            "SearchTitle": title,
+            "ProviderGameID": provider_game_id,
+            "CandidateTitle": candidate_title,
+            "ReleaseDate": str(
+                match.get("release_date", "") or match.get("date", "") or ""
+            ),
+            "ArtworkURL": artwork_url,
+            "CandidateImage": relative_image,
+            "SelectionStatus": "PENDING",
+            "ReviewReason": "",
+        })
+
+    return records
+
+
 def libretro_fetch_and_stage(item):
     system = str(item.get("system", "")).strip()
     repo = LIBRETRO_SYSTEM_REPOS.get(system)
