@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import tkinter as tk
+from tkinter import filedialog
 import customtkinter as ctk
 from pathlib import Path
 from tkinter import messagebox
@@ -124,6 +125,8 @@ HDD_GAMES = HDD_ROOT / "Games"
 HDD_EMU = HDD_GAMES / "Emulation"
 HDD_SAVES = HDD_GAMES / "Games Saved Files"
 HDD_ART = HDD_GAMES / "_artwork"
+MANUAL_ARTWORK_ROOT = HDD_GAMES / "_GameVault" / "Artwork" / "Manual"
+MANUAL_ARTWORK_STATE_FILE = MANUAL_ARTWORK_ROOT / "Artwork-Overrides.json"
 HDD_MEDIA = HDD_ROOT / "Entertainment"
 VLC_EXE = HDD_MEDIA / "VLC" / "vlc.exe"
 
@@ -3440,7 +3443,14 @@ def tmdb_set_review_decision(candidate: dict, decision: str,
 
     review_records[review_matches[0]] = candidate_row
 
-    return tmdb_commit_review_manifests(review_records, approval_records)
+    result = tmdb_commit_review_manifests(review_records, approval_records)
+    if result == "OK" and decision == "SELECTED":
+        manual_artwork_clear_rejection({
+            "id": item_id, "media_type": media_type,
+            "title": candidate_row.get("GameVaultTitle", ""),
+            "tv_show_title": candidate_row.get("GameVaultTitle", ""),
+        })
+    return result
 
 def tmdb_selected_record(item: dict):
     """Return approval state without requiring its downloaded image to exist."""
@@ -3557,8 +3567,10 @@ def tmdb_fetch_or_stage(item: dict, dest_path: Path) -> str:
     if media_type not in ("MOVIES", "TV"):
         return "INVALID_MEDIA"
 
-    # Explicit approvals are authoritative, including when their image is missing.
+    # A rejected tile must not silently restore its previously selected image.
     approval_status, approved = tmdb_selected_record(item)
+    if manual_artwork_is_rejected(item):
+        approval_status, approved = "NONE", None
 
     if approval_status != "NONE":
         if approval_status != "SELECTED":
@@ -3715,6 +3727,185 @@ def crop_and_resize_poster(im: Image.Image, width: int, height: int) -> Image.Im
     return im.resize((width, height), Image.Resampling.LANCZOS)
 
 
+
+
+def manual_artwork_identity(item: dict) -> str:
+    """Stable per-game/movie identity; TV seasons share their show's artwork."""
+    media_type = str(item.get("media_type", "")).strip().upper()
+    if media_type == "MUSIC":
+        return ""
+    if media_type == "TV":
+        return tmdb_artwork_identity(item)
+    return str(item.get("id", "")).strip()
+
+
+def manual_artwork_read_state():
+    try:
+        if not MANUAL_ARTWORK_STATE_FILE.is_file():
+            return {"schema_version": 1, "items": {}}
+        payload = json.loads(MANUAL_ARTWORK_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), dict):
+            return {"schema_version": 1, "items": {}}
+        return {"schema_version": 1, "items": payload["items"]}
+    except Exception:
+        return None
+
+
+def manual_artwork_write_state(state) -> bool:
+    temp_path = None
+    try:
+        MANUAL_ARTWORK_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix="artwork-overrides-",
+            suffix=".tmp", dir=str(MANUAL_ARTWORK_ROOT), delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            json.dump(state, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(str(temp_path), str(MANUAL_ARTWORK_STATE_FILE))
+        temp_path = None
+        return True
+    except Exception:
+        return False
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def manual_artwork_record(item: dict):
+    identity = manual_artwork_identity(item)
+    if not identity:
+        return None
+    state = manual_artwork_read_state()
+    if state is None:
+        return None
+    record = state["items"].get(identity)
+    return dict(record) if isinstance(record, dict) else None
+
+
+def manual_artwork_is_selected(item: dict) -> bool:
+    record = manual_artwork_record(item)
+    return bool(record and record.get("status") == "MANUAL" and manual_artwork_path(item))
+
+
+def manual_artwork_is_rejected(item: dict) -> bool:
+    record = manual_artwork_record(item)
+    return bool(record and record.get("status") == "REJECTED")
+
+
+def manual_artwork_path(item: dict):
+    record = manual_artwork_record(item)
+    if not record or record.get("status") != "MANUAL":
+        return None
+    relative = str(record.get("path", "")).strip()
+    if not relative or Path(relative).is_absolute():
+        return None
+    try:
+        root = MANUAL_ARTWORK_ROOT.resolve()
+        candidate = (root / relative).resolve()
+        candidate.relative_to(root)
+        return candidate if tgdb_valid_image(candidate) else None
+    except Exception:
+        return None
+
+
+def manual_artwork_set(item: dict, source_path) -> bool:
+    """Copy a user-selected image into the portable manual-artwork store."""
+    identity = manual_artwork_identity(item)
+    source = Path(source_path)
+    if not identity or str(item.get("media_type", "")).upper() == "MUSIC":
+        return False
+    if source.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"} or not tgdb_valid_image(source):
+        return False
+    state = manual_artwork_read_state()
+    if state is None:
+        return False
+    try:
+        MANUAL_ARTWORK_ROOT.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+        extension = ".jpg" if source.suffix.lower() == ".jpeg" else source.suffix.lower()
+        destination = MANUAL_ARTWORK_ROOT / f"{digest}-{time.time_ns()}{extension}"
+        shutil.copy2(source, destination)
+        if not tgdb_valid_image(destination):
+            destination.unlink(missing_ok=True)
+            return False
+        state["items"][identity] = {
+            "status": "MANUAL",
+            "path": destination.name,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        if not manual_artwork_write_state(state):
+            destination.unlink(missing_ok=True)
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def manual_artwork_reject(item: dict) -> bool:
+    """Reject the current displayed image by fingerprint; retain all source files."""
+    identity = manual_artwork_identity(item)
+    if not identity or str(item.get("media_type", "")).upper() == "MUSIC":
+        return False
+    state = manual_artwork_read_state()
+    if state is None:
+        return False
+    current = manual_artwork_path(item)
+    if current is None:
+        current = HDD_ART / f"{item.get('id', '')}.jpg"
+    fingerprint = ""
+    try:
+        if current.is_file():
+            digest = hashlib.sha256()
+            with current.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            fingerprint = digest.hexdigest()
+    except Exception:
+        return False
+    previous = state["items"].get(identity, {})
+    state["items"][identity] = {
+        "status": "REJECTED",
+        "path": str(previous.get("path", "")) if isinstance(previous, dict) else "",
+        "rejected_sha256": fingerprint,
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    return manual_artwork_write_state(state)
+
+
+def manual_artwork_rejected_cache_matches(item: dict, cache_path: Path) -> bool:
+    record = manual_artwork_record(item)
+    if not record or record.get("status") != "REJECTED":
+        return False
+    expected = str(record.get("rejected_sha256", "")).strip()
+    if not expected or not cache_path.is_file():
+        return False
+    try:
+        digest = hashlib.sha256()
+        with cache_path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest() == expected
+    except Exception:
+        return False
+
+
+def manual_artwork_clear_rejection(item: dict) -> bool:
+    identity = manual_artwork_identity(item)
+    state = manual_artwork_read_state()
+    if not identity or state is None:
+        return False
+    if identity not in state["items"]:
+        return True
+    state["items"].pop(identity, None)
+    return manual_artwork_write_state(state)
+
+
+
 def build_poster_image(item: dict, width: int, height: int) -> Image.Image:
     # 1. For Music tracks: read embedded tag artwork directly from the audio file
     if item.get("media_type") == "MUSIC":
@@ -3727,9 +3918,19 @@ def build_poster_image(item: dict, width: int, height: int) -> Image.Image:
             sq = embedded.crop((left, top, left + side, top + side))
             return sq.resize((width, height), Image.Resampling.LANCZOS)
 
-    # 2. Cached artwork in _artwork/ or local folder image
+    # 2. Manual artwork always takes priority over provider artwork.
+    manual_path = manual_artwork_path(item)
+    if manual_path is not None:
+        try:
+            with Image.open(manual_path) as im:
+                return crop_and_resize_poster(im.convert("RGB"), width, height)
+        except Exception:
+            pass
+
+    # 3. Cached artwork, unless this exact image was explicitly rejected.
     art_file = HDD_ART / f"{item['id']}.jpg"
-    if not art_file.exists() and item.get("folder_path") and item.get("media_type") != "MUSIC":
+    rejected_cache = manual_artwork_rejected_cache_matches(item, art_file)
+    if not rejected_cache and not art_file.exists() and item.get("folder_path") and item.get("media_type") != "MUSIC":
         folder = Path(item["folder_path"])
         if folder.exists():
             imgs = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS]
@@ -3741,14 +3942,14 @@ def build_poster_image(item: dict, width: int, height: int) -> Image.Image:
                 except Exception:
                     pass
 
-    if art_file.exists():
+    if art_file.exists() and not rejected_cache:
         try:
             with Image.open(art_file) as im:
                 return crop_and_resize_poster(im.convert("RGB"), width, height)
         except Exception:
             art_file.unlink(missing_ok=True)
 
-    # 3. Stylized gradient fallback poster
+    # 4. Stylized gradient fallback poster
     cat_key = item.get("media_type") if item["kind"] == "media" else item.get("category", "GOG")
     c1, c2 = CATEGORY_PALETTE.get(cat_key, ("#1e293b", "#3b82f6"))
 
@@ -4098,6 +4299,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.canvas.bind("<Configure>", lambda e: self.schedule_redraw())
         self.canvas.bind("<MouseWheel>", self._on_mousewheel)
         self.canvas.bind("<Button-1>", self._on_canvas_click)
+        self.canvas.bind("<Button-3>", self._on_canvas_right_click)
         self.canvas.bind("<Double-Button-1>", self._on_canvas_double_click)
         self.canvas.bind("<Motion>", self._on_canvas_motion)
 
@@ -5159,8 +5361,9 @@ class PortableStorefrontHub(ctk.CTk):
                 provider = item["provider"]
                 provider_counts[provider] += 1
 
+                rejected_artwork = manual_artwork_is_rejected(item)
                 if provider == "TheGamesDB":
-                    approved_record = tgdb_approved_record(item)
+                    approved_record = None if rejected_artwork else tgdb_approved_record(item)
                     if approved_record is not None:
                         if not fetch_thegamesdb_approved_cover(item, HDD_ART / f"{item['id']}.jpg"):
                             download_errors += 1
@@ -5170,7 +5373,7 @@ class PortableStorefrontHub(ctk.CTk):
                         )
                         continue
                     review_ok, review_rows = tgdb_read_review_records()
-                    if review_ok and any(
+                    if not rejected_artwork and review_ok and any(
                         str(row.get("GameVaultCategory", "")).strip().casefold()
                         == str(item.get("category", "")).strip().casefold()
                         and tgdb_normalize_title(row.get("GameVaultTitle", ""))
@@ -5186,7 +5389,7 @@ class PortableStorefrontHub(ctk.CTk):
                     item_errors = []
                     status, found, saved, failed = tgdb_search_and_stage(item, item_errors)
                 else:
-                    approved_record = provider_approved_record(provider, item)
+                    approved_record = None if rejected_artwork else provider_approved_record(provider, item)
                     if approved_record is not None:
                         cache_image = HDD_ART / f"{item['id']}.jpg"
                         approved_image = provider_candidate_path(provider, approved_record)
@@ -5198,7 +5401,7 @@ class PortableStorefrontHub(ctk.CTk):
                         game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED")
                         continue
                     review_ok, review_rows = provider_read_review_records(provider)
-                    if review_ok and any(
+                    if not rejected_artwork and review_ok and any(
                         str(row.get("GameVaultItemID", "")).strip() == item["id"]
                         and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
                         and provider_candidate_path(provider, row) is not None
@@ -5925,6 +6128,125 @@ class PortableStorefrontHub(ctk.CTk):
         if is_music:
             card_action = "browse_group" if is_music_group else "song"
             self.hitboxes.append((x, y, x + card_w, y + card_h, card_action, item))
+
+
+    def _on_canvas_right_click(self, event):
+        if self.active_filter == "MUSIC":
+            return
+        cx = self.canvas.canvasx(event.x)
+        cy = self.canvas.canvasy(event.y)
+        for x1, y1, x2, y2, action, item in reversed(self.hitboxes):
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                if item.get("media_type") == "MUSIC":
+                    return
+                # The poster hitbox is the upper image region; do not intercept launch controls.
+                if cy > y1 + max(1, int((y2 - y1) * 0.95)):
+                    return
+                menu = tk.Menu(self, tearoff=0)
+                menu.add_command(
+                    label="Change Artwork...",
+                    command=lambda selected=dict(item): self._change_item_artwork(selected),
+                )
+                menu.add_command(
+                    label="Mark Current Artwork Incorrect",
+                    command=lambda selected=dict(item): self._mark_item_artwork_incorrect(selected),
+                )
+                menu.add_command(
+                    label="Retry Artwork Fetch",
+                    command=lambda selected=dict(item): self._retry_item_artwork(selected),
+                )
+                try:
+                    menu.tk_popup(event.x_root, event.y_root)
+                finally:
+                    menu.grab_release()
+                return
+
+    def _change_item_artwork(self, item):
+        if str(item.get("media_type", "")).upper() == "MUSIC":
+            return
+        selected = filedialog.askopenfilename(
+            title=f"Choose artwork for {item.get('title', 'item')}",
+            filetypes=[
+                ("Image files", "*.jpg *.jpeg *.png *.webp"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not selected:
+            return
+        if not manual_artwork_set(item, selected):
+            messagebox.showerror(
+                "Artwork Not Changed",
+                "The selected file is not a supported, valid image, or GameVault could not save it.",
+            )
+            return
+        self.photo_cache.clear()
+        self.schedule_redraw()
+        self.set_status(f"Manual artwork saved for '{item.get('title', 'item')}'.")
+
+    def _mark_item_artwork_incorrect(self, item):
+        if not manual_artwork_reject(item):
+            messagebox.showerror(
+                "Artwork Not Rejected",
+                "GameVault could not safely record this artwork rejection.",
+            )
+            return
+        self.photo_cache.clear()
+        self.schedule_redraw()
+        self.set_status(
+            f"Artwork marked incorrect for '{item.get('title', 'item')}'. "
+            "The original image file was preserved."
+        )
+
+    def _retry_item_artwork(self, item):
+        if self.art_job_active:
+            messagebox.showwarning(
+                "Artwork Fetch Running",
+                "Wait for the current artwork fetch to finish before retrying one item.",
+            )
+            return
+        if not manual_artwork_reject(item):
+            messagebox.showerror(
+                "Retry Not Started",
+                "GameVault could not mark the current artwork as rejected.",
+            )
+            return
+        if item.get("kind") == "game":
+            targets = {
+                str(target.get("id", "")): target
+                for target in tgdb_scan_allowed_game_targets()
+            }
+            target = targets.get(str(item.get("id", "")))
+            if target is None:
+                messagebox.showwarning(
+                    "Artwork Retry Unavailable",
+                    "No supported artwork provider target was found for this game.",
+                )
+                return
+            self.start_fetch_game_artwork(targets=[target])
+            return
+        if item.get("media_type") in ("MOVIES", "TV"):
+            threading.Thread(
+                target=self._retry_single_media_artwork_worker,
+                args=(dict(item),),
+                daemon=True,
+            ).start()
+            return
+        messagebox.showwarning(
+            "Artwork Retry Unavailable",
+            "This item does not have an automatic artwork provider.",
+        )
+
+    def _retry_single_media_artwork_worker(self, item):
+        try:
+            status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
+            self.set_status(
+                f"TMDB retry for '{item.get('title', 'item')}' finished with status {status}."
+            )
+        except Exception as exc:
+            self.set_status(f"TMDB retry failed for '{item.get('title', 'item')}': {exc}")
+        finally:
+            self.after(0, self.refresh_review_artwork)
+            self.after(0, self.schedule_redraw)
 
     def _on_canvas_motion(self, event):
         cx = self.canvas.canvasx(event.x)
