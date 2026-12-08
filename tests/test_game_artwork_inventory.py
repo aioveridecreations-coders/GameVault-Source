@@ -347,5 +347,55 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         self.assertIn("command=self.show_game_artwork_menu", source)
 
 
+
+class EmulationNavigationFilterTests(unittest.TestCase):
+    def load_filter(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef)
+            and item.name == "emulation_system_filter_matches"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        return namespace["emulation_system_filter_matches"]
+
+    def test_emulation_all_and_each_system_filter_exclude_xbox_360(self):
+        matches = self.load_filter()
+        ps2 = {"mode": "emu_hdd", "system": "PS2"}
+        nes = {"mode": "emu_hdd", "system": "NES"}
+        xbox = {"mode": "emu_hdd", "system": "Xbox 360"}
+        gog = {"mode": "install_host", "system": ""}
+        self.assertTrue(matches(ps2))
+        self.assertTrue(matches(nes))
+        self.assertFalse(matches(xbox))
+        self.assertFalse(matches(gog))
+        self.assertTrue(matches(ps2, "PS2"))
+        self.assertFalse(matches(nes, "PS2"))
+        self.assertTrue(matches(nes, "NES"))
+
+    def test_navigation_has_separate_emulation_and_xbox_360_pages(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('("◈  Emulation", "EMU")', source)
+        self.assertIn('("🎮  Xbox 360", "X360")', source)
+        self.assertIn('"X360": "Xbox 360 Library"', source)
+        self.assertIn('self.active_filter == "X360"', source)
+        self.assertIn('("◉  GOG (Install/Play)", "GOG")', source)
+        self.assertIn('("▶  Amazon Games", "Amazon")', source)
+
+    def test_emulation_page_exposes_all_fourteen_platform_tabs(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        assignment = next(
+            node for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "EMULATOR_MAP" for target in node.targets)
+        )
+        systems = [key.value for key in assignment.value.keys]
+        self.assertEqual(len(systems), 14)
+        self.assertIn("for system in EMULATOR_MAP:", source)
+        self.assertIn("command=lambda value=system: self.set_emulation_system(value)", source)
+
+
 if __name__ == "__main__":
     unittest.main()
