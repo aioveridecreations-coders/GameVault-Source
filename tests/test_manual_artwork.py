@@ -146,10 +146,13 @@ class ManualArtworkTests(unittest.TestCase):
         write_test_png(second, seed=71)
         self.assertTrue(h["manual_artwork_set"](self.item, first))
         first_path = h["manual_artwork_path"](self.item)
+        first_bytes = first_path.read_bytes()
         self.assertTrue(h["manual_artwork_set"](self.item, second))
         self.assertNotEqual(h["manual_artwork_path"](self.item), first_path)
         self.assertTrue(h["manual_artwork_restore_previous"](self.item))
-        self.assertEqual(h["manual_artwork_path"](self.item), first_path)
+        restored_path = h["manual_artwork_path"](self.item)
+        self.assertIsNotNone(restored_path)
+        self.assertEqual(restored_path.read_bytes(), first_bytes)
 
     def test_right_click_actions_cover_posters_but_not_music(self):
         source = SOURCE.read_text(encoding="utf-8")
