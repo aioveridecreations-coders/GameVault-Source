@@ -266,5 +266,38 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         self.assertIn("api.github.com/repos/libretro-thumbnails/", index_source)
         self.assertIn("raw.githubusercontent.com/libretro-thumbnails/", index_source)
 
+
+    def test_game_artwork_fetch_has_cooperative_stop_control(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('text="⏹ Stop Fetch"', source)
+        self.assertIn("self._artwork_stop_event.set()", source)
+        self.assertIn("self._artwork_stop_event.clear()", source)
+        self.assertIn("FETCH STOPPED BY USER", source)
+
+        tree = ast.parse(source)
+        app_class = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "PortableStorefrontHub"
+        )
+        methods = {
+            node.name: ast.get_source_segment(source, node)
+            for node in app_class.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        for worker_name in ("_fetch_game_artwork_worker", "_fetch_media_artwork_worker"):
+            worker = methods[worker_name]
+            self.assertIn("if self._artwork_stop_event.is_set():", worker)
+            self.assertIn("break", worker)
+        self.assertIn("def stop_artwork_fetch(self):", methods["stop_artwork_fetch"])
+
+    def test_stop_request_does_not_delete_or_reset_candidate_manifests(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        stop_start = source.index("    def stop_artwork_fetch(self):")
+        stop_end = source.index("\\n    def _set_artwork_job_buttons", stop_start)
+        stop_method = source[stop_start:stop_end]
+        self.assertIn("self._artwork_stop_event.set()", stop_method)
+        self.assertNotIn("unlink(", stop_method)
+        self.assertNotIn("rmtree(", stop_method)
+
 if __name__ == "__main__":
     unittest.main()
