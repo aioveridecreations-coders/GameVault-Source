@@ -100,6 +100,7 @@ class GameArtworkInventoryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["ArtworkProvider"], "Libretro")
         self.assertEqual(rows[0]["Platform"], "PS2")
+        self.assertEqual(rows[0]["TheGamesDBPlatformID"], "")
         self.assertEqual(rows[0]["GameVaultItemID"], "emu-ps2-max-payne-3")
 
     def test_xbox_360_uses_x360db(self):
@@ -110,6 +111,7 @@ class GameArtworkInventoryTests(unittest.TestCase):
         ], self.roots)
         self.assertEqual(rows[0]["ArtworkProvider"], "x360db")
         self.assertEqual(rows[0]["Platform"], "Xbox 360")
+        self.assertEqual(rows[0]["TheGamesDBPlatformID"], "")
 
     def test_simpsons_folder_uses_thegamesdb(self):
         folder = self.roots["The Simpsons Hit and Run"]
@@ -119,6 +121,7 @@ class GameArtworkInventoryTests(unittest.TestCase):
         ], self.roots)
         self.assertEqual(rows[0]["Source"], "The Simpsons Hit and Run")
         self.assertEqual(rows[0]["ArtworkProvider"], "TheGamesDB")
+        self.assertNotEqual(rows[0]["TheGamesDBPlatformID"], "")
 
     def test_approved_status_is_derived_from_explicit_approval_ids(self):
         folder = self.roots["Amazon"] / "Already Approved"
@@ -202,7 +205,9 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         libretro_start = source.index("def libretro_fetch_and_stage(")
         libretro_end = source.index("\ndef x360db_fetch_and_stage(", libretro_start)
         libretro_source = source[libretro_start:libretro_end]
-        self.assertIn("Libretro CDN directory request failed", libretro_source)
+        self.assertIn("Libretro GitHub artwork index request failed", libretro_source)
+        self.assertIn("api.github.com/repos/libretro-thumbnails/", libretro_source)
+        self.assertIn("raw.githubusercontent.com/libretro-thumbnails/", libretro_source)
 
 if __name__ == "__main__":
     unittest.main()
