@@ -2051,6 +2051,33 @@ def game_artwork_inventory_read(path):
     except Exception:
         return False, []
 
+def game_artwork_inventory_update(path, item_id, status, provider_game_ids=()):
+    """Update only one inventory row after a provider result; preserve other rows."""
+    ok, rows = game_artwork_inventory_read(path)
+    if not ok:
+        return False
+    matches = [
+        index for index, row in enumerate(rows)
+        if str(row.get("GameVaultItemID", "")).strip() == str(item_id).strip()
+    ]
+    if len(matches) != 1:
+        return False
+    row = rows[matches[0]]
+    row["ArtworkStatus"] = str(status or "ERROR").strip().upper()
+    ids = sorted({
+        str(value).strip() for value in provider_game_ids
+        if str(value).strip()
+    })
+    if ids:
+        row["TheGamesDBGameID"] = ";".join(ids)
+    if not game_artwork_inventory_write(path, rows):
+        return False
+    verify_ok, verified = game_artwork_inventory_read(path)
+    return (
+        verify_ok and len(verified) == len(rows)
+        and verified[matches[0]] == row
+    )
+
 def tgdb_game_target_breakdown(targets):
     """Count scan targets by storefront and individual emulation system."""
     counts = {}
@@ -4938,21 +4965,53 @@ class PortableStorefrontHub(ctk.CTk):
                 if provider == "TheGamesDB":
                     approved_record = tgdb_approved_record(item)
                     if approved_record is not None:
-                        if not fetch_thegamesdb_approved_cover(
+                        restored = fetch_thegamesdb_approved_cover(
                             item, HDD_ART / f"{item['id']}.jpg"
-                        ):
+                        )
+                        if not restored:
                             download_errors += 1
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED",
+                            [approved_record.get("TheGamesDBGameID", "")],
+                        )
+                        continue
+                    review_ok, review_rows = tgdb_read_review_records()
+                    if review_ok and any(
+                        str(row.get("GameVaultItemID", "")).strip() == item["id"]
+                        and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
+                        and tgdb_candidate_path(row) is not None
+                        for row in review_rows
+                    ):
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING",
+                            [row.get("TheGamesDBGameID", "") for row in review_rows
+                             if str(row.get("GameVaultItemID", "")).strip() == item["id"]],
+                        )
                         continue
                     status, found, saved, failed = tgdb_search_and_stage(item)
                 else:
                     approved_record = provider_approved_record(provider, item)
                     if approved_record is not None:
                         cache_image = HDD_ART / f"{item['id']}.jpg"
-                        if not tgdb_valid_image(cache_image):
-                            if not artwork_provider_download(
-                                approved_record.get("ArtworkURL", ""), cache_image
-                            ):
-                                download_errors += 1
+                        restored = tgdb_valid_image(cache_image) or artwork_provider_download(
+                            approved_record.get("ArtworkURL", ""), cache_image
+                        )
+                        if not restored:
+                            download_errors += 1
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED"
+                        )
+                        continue
+                    review_ok, review_rows = provider_read_review_records(provider)
+                    if review_ok and any(
+                        str(row.get("GameVaultItemID", "")).strip() == item["id"]
+                        and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
+                        and provider_candidate_path(provider, row) is not None
+                        for row in review_rows
+                    ):
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING"
+                        )
                         continue
                     status, found, saved = (
                         x360db_fetch_and_stage(item) if provider == "x360db"
@@ -4962,6 +5021,24 @@ class PortableStorefrontHub(ctk.CTk):
                 matched += found
                 staged += saved
                 download_errors += failed
+                staged_ids = []
+                if provider == "TheGamesDB":
+                    read_ok, candidate_rows = tgdb_read_review_records()
+                    if read_ok:
+                        staged_ids = [
+                            row.get("TheGamesDBGameID", "")
+                            for row in candidate_rows
+                            if str(row.get("GameVaultItemID", "")).strip() == item["id"]
+                        ]
+                inventory_status = (
+                    "PENDING" if saved or status == "CANDIDATES"
+                    else "NOT_FOUND" if status == "EMPTY"
+                    else "ERROR"
+                )
+                game_artwork_inventory_update(
+                    GAME_ARTWORK_INVENTORY_FILE, item["id"],
+                    inventory_status, staged_ids,
+                )
                 if status == "EMPTY":
                     no_results += 1
                 elif status not in ("CANDIDATES",):
