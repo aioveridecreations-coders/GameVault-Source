@@ -3796,6 +3796,8 @@ class PortableStorefrontHub(ctk.CTk):
         self.active_sessions = set()
         self._redraw_pending = False
         self.art_job_active = False
+        self._artwork_stop_event = threading.Event()
+        self.artwork_fetch_cancellable = False
         self.scan_active = False
 
         self.build_ui()
@@ -3900,6 +3902,13 @@ class PortableStorefrontHub(ctk.CTk):
             command=self.start_fetch_game_artwork,
         )
         self.art_btn_games.pack(fill="x", pady=(0, 6))
+
+        self.art_btn_stop = ctk.CTkButton(
+            bottom_tools, text="⏹ Stop Fetch", height=32,
+            fg_color="#991b1b", hover_color="#7f1d1d",
+            state="disabled", command=self.stop_artwork_fetch,
+        )
+        self.art_btn_stop.pack(fill="x", pady=(0, 6))
 
         self.art_btn_media = ctk.CTkButton(
             bottom_tools,
@@ -4939,6 +4948,14 @@ class PortableStorefrontHub(ctk.CTk):
                 )
         self._sync_review_artwork_pending_ui()
 
+    def stop_artwork_fetch(self):
+        """Request a safe stop after the current artwork request finishes."""
+        if not self.art_job_active or not self.artwork_fetch_cancellable or self._artwork_stop_event.is_set():
+            return
+        self._artwork_stop_event.set()
+        self.art_btn_stop.configure(state="disabled", text="⏳ Stopping...")
+        self.set_status("Stop requested — the current artwork request will finish, then no new items will be fetched.")
+
     def _set_artwork_job_buttons(self, active, provider=""):
         self.art_job_active = bool(active)
         if active:
@@ -4950,9 +4967,12 @@ class PortableStorefrontHub(ctk.CTk):
                 state="disabled",
                 text="⏳ Fetch Movies & TV..." if provider == "TMDB" else "🎬 Fetch Movies & TV Artwork",
             )
+            self.art_btn_stop.configure(state="normal" if self.artwork_fetch_cancellable else "disabled", text="⏹ Stop Fetch")
         else:
+            self.artwork_fetch_cancellable = False
             self.art_btn_games.configure(state="normal", text="🎮 Fetch Game Artwork")
             self.art_btn_media.configure(state="normal", text="🎬 Fetch Movies & TV Artwork")
+            self.art_btn_stop.configure(state="disabled", text="⏹ Stop Fetch")
 
     def _recover_tgdb_candidate_queue(self):
         if self.art_job_active:
@@ -4990,6 +5010,8 @@ class PortableStorefrontHub(ctk.CTk):
             return
         self._pending_game_artwork_targets = list(targets) if targets is not None else None
         self._game_artwork_automatic = bool(automatic)
+        self._artwork_stop_event.clear()
+        self.artwork_fetch_cancellable = True
         self._set_artwork_job_buttons(True, "TheGamesDB")
         self.set_status(
             "Starting artwork search for newly discovered games..."
@@ -5068,7 +5090,11 @@ class PortableStorefrontHub(ctk.CTk):
             scanned = len(targets)
             target_breakdown = tgdb_game_target_breakdown(targets)
             scan_error_details = []
+            processed = 0
             for index, item in enumerate(targets, 1):
+                if self._artwork_stop_event.is_set():
+                    break
+                processed = index
                 self.after(0, lambda i=index, n=scanned:
                     self.art_btn_games.configure(text=f"⏳ Games {i}/{n}"))
                 provider = item["provider"]
@@ -5169,8 +5195,10 @@ class PortableStorefrontHub(ctk.CTk):
             breakdown_text = "\n".join(
                 f"  {label}: {count}" for label, count in target_breakdown.items()
             ) or "  No game targets found"
+            stopped_early = self._artwork_stop_event.is_set()
             summary_text = (
-                f"Scan targets: {scanned}\n\n"
+                (f"FETCH STOPPED BY USER after {processed}/{scanned} targets.\n\n" if stopped_early else "")
+                + f"Scan targets: {scanned}\n\n"
                 f"By library / system:\n{breakdown_text}\n\n"
                 f"Artwork results:\n"
                 f"  Matched: {matched}\n"
@@ -5186,7 +5214,7 @@ class PortableStorefrontHub(ctk.CTk):
                 + "Review candidates before selecting."
             )
             self.set_status(
-                f"Game artwork scan complete — {scanned} targets, {matched} matched, {staged} staged. See scan breakdown."
+                f"Game artwork fetch {'stopped' if stopped_early else 'complete'} — processed {processed}/{scanned} targets, {matched} matched, {staged} staged. See scan breakdown."
             )
             self.after(
                 0,
@@ -5202,7 +5230,7 @@ class PortableStorefrontHub(ctk.CTk):
             self.after(0, self.schedule_redraw)
             deferred = getattr(self, "_deferred_new_game_artwork", [])
             self._deferred_new_game_artwork = []
-            if deferred:
+            if deferred and not self._artwork_stop_event.is_set():
                 self.after(
                     350,
                     lambda discovered=[dict(item) for item in deferred]:
@@ -5213,6 +5241,8 @@ class PortableStorefrontHub(ctk.CTk):
     def start_fetch_media_artwork(self):
         if self.art_job_active:
             return
+        self._artwork_stop_event.clear()
+        self.artwork_fetch_cancellable = True
         self._set_artwork_job_buttons(True, "TMDB")
         self.set_status(
             "Starting TMDB media-artwork scan • Movies and TV Shows only • Music is excluded"
@@ -5227,7 +5257,11 @@ class PortableStorefrontHub(ctk.CTk):
         try:
             targets = tmdb_scan_movies_and_tv_targets()
             scanned = len(targets)
+            processed = 0
             for index, item in enumerate(targets, 1):
+                if self._artwork_stop_event.is_set():
+                    break
+                processed = index
                 self.after(0, lambda i=index, n=scanned, title=item["title"]:
                     self.art_btn_media.configure(text=f"⏳ Media {i}/{n}"))
                 status = tmdb_fetch_or_stage(item, HDD_ART / f"{item['id']}.jpg")
@@ -5348,8 +5382,11 @@ class PortableStorefrontHub(ctk.CTk):
                     f"TMDB • {index}/{scanned}: {item['title']} • status {status}"
                 )
 
+            stopped_early = self._artwork_stop_event.is_set()
             report = {
                 "provider": "TMDB",
+                "stopped_by_user": stopped_early,
+                "processed": processed,
                 "scanned": scanned,
                 "matched": matched,
                 "staged": staged,
@@ -5370,7 +5407,7 @@ class PortableStorefrontHub(ctk.CTk):
                 f"manifest errors {manifest_errors}, download errors {download_errors}"
             )
             self.set_status(
-                f"Movies & TV artwork scan complete — scanned {scanned}, matched {matched}, "
+                f"Movies & TV artwork fetch {'stopped' if stopped_early else 'complete'} — processed {processed}/{scanned}, matched {matched}, "
                 f"staged {staged}, no results {no_results}; {error_summary}. "
                 f"Diagnostic report {'saved' if report_saved else 'FAILED'}: {report_path}"
             )
