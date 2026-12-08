@@ -1,0 +1,127 @@
+import ast
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
+HELPER_NAMES = {
+    "manual_artwork_identity", "manual_artwork_read_state",
+    "manual_artwork_write_state", "manual_artwork_record",
+    "manual_artwork_is_selected", "manual_artwork_is_rejected",
+    "manual_artwork_path", "manual_artwork_set", "manual_artwork_reject",
+    "manual_artwork_rejected_cache_matches", "manual_artwork_clear_rejection",
+}
+
+
+def load_manual_artwork_helpers(root):
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in HELPER_NAMES
+    ]
+    if {node.name for node in nodes} != HELPER_NAMES:
+        raise AssertionError("Manual artwork helper set is incomplete")
+    namespace = {
+        "Path": Path, "json": json, "os": os, "shutil": shutil,
+        "tempfile": tempfile, "time": time, "hashlib": hashlib,
+        "MANUAL_ARTWORK_ROOT": root,
+        "MANUAL_ARTWORK_STATE_FILE": root / "Artwork-Overrides.json",
+        "HDD_ART": root / "cache",
+        "tgdb_valid_image": lambda path: (
+            Path(path).is_file() and Path(path).stat().st_size > 1500
+        ),
+        "tmdb_artwork_identity": lambda item: item.get("show_identity", item.get("id", "")),
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace
+
+
+class ManualArtworkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "Manual"
+        self.cache = self.root / "cache"
+        self.cache.mkdir(parents=True)
+        self.helpers = load_manual_artwork_helpers(self.root)
+        self.item = {
+            "id": "amz-example-game", "kind": "game",
+            "title": "Example Game", "media_type": "",
+        }
+        self.image = Path(self.temp.name) / "manual.png"
+        image = Image.new("RGB", (96, 96))
+        pixels = [
+            ((x * 17 + y * 3) % 256, (x * 5 + y * 19) % 256, (x * 11 + y * 7) % 256)
+            for y in range(96) for x in range(96)
+        ]
+        image.putdata(pixels)
+        image.save(self.image, format="PNG")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_manual_artwork_is_persistent_and_takes_priority(self):
+        h = self.helpers
+        self.assertTrue(h["manual_artwork_set"](self.item, self.image))
+        self.assertTrue(h["manual_artwork_is_selected"](self.item))
+        selected = h["manual_artwork_path"](self.item)
+        self.assertIsNotNone(selected)
+        self.assertTrue(selected.is_file())
+        self.assertEqual(h["manual_artwork_record"](self.item)["status"], "MANUAL")
+        self.assertTrue(h["manual_artwork_is_selected"](dict(self.item)))
+
+    def test_rejection_preserves_image_and_marks_only_same_cached_image(self):
+        h = self.helpers
+        cache = self.cache / f"{self.item['id']}.jpg"
+        shutil.copy2(self.image, cache)
+        original_hash = hashlib.sha256(cache.read_bytes()).hexdigest()
+        self.assertTrue(h["manual_artwork_reject"](self.item))
+        self.assertTrue(cache.is_file())
+        self.assertEqual(hashlib.sha256(cache.read_bytes()).hexdigest(), original_hash)
+        self.assertTrue(h["manual_artwork_is_rejected"](self.item))
+        self.assertTrue(h["manual_artwork_rejected_cache_matches"](self.item, cache))
+        replacement = self.cache / "replacement.jpg"
+        replacement.write_bytes(self.image.read_bytes() + b"new")
+        self.assertFalse(h["manual_artwork_rejected_cache_matches"](self.item, replacement))
+
+    def test_music_is_excluded_from_manual_artwork(self):
+        h = self.helpers
+        music = dict(self.item, id="song-123", media_type="MUSIC")
+        self.assertEqual(h["manual_artwork_identity"](music), "")
+        self.assertFalse(h["manual_artwork_set"](music, self.image))
+        self.assertFalse(h["manual_artwork_reject"](music))
+
+    def test_tv_season_cards_share_one_manual_artwork_identity(self):
+        h = self.helpers
+        season_one = {
+            "id": "tv-example-show-season-1", "media_type": "TV",
+            "show_identity": "tv-show-example",
+        }
+        season_two = {
+            "id": "tv-example-show-season-2", "media_type": "TV",
+            "show_identity": "tv-show-example",
+        }
+        self.assertEqual(
+            h["manual_artwork_identity"](season_one),
+            h["manual_artwork_identity"](season_two),
+        )
+        self.assertTrue(h["manual_artwork_set"](season_one, self.image))
+        self.assertTrue(h["manual_artwork_is_selected"](season_two))
+
+    def test_clearing_rejection_removes_stale_rejected_state(self):
+        h = self.helpers
+        self.assertTrue(h["manual_artwork_reject"](self.item))
+        self.assertTrue(h["manual_artwork_is_rejected"](self.item))
+        self.assertTrue(h["manual_artwork_clear_rejection"](self.item))
+        self.assertFalse(h["manual_artwork_is_rejected"](self.item))
+
+
+if __name__ == "__main__":
+    unittest.main()
