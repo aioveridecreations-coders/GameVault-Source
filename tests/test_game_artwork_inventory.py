@@ -8,6 +8,8 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
 HELPERS = {
+    "game_artwork_inventory_source",
+    "game_artwork_inventory_provider",
     "game_artwork_inventory_records",
 }
 
@@ -27,6 +29,7 @@ def load_inventory_builder():
     namespace = {
         "Path": Path,
         "hashlib": hashlib,
+        "LIBRETRO_SYSTEM_REPOS": {"PS2": "Sony_-_PlayStation_2", "MD": "Sega_-_Mega_Drive_-_Genesis"},
         "artwork_provider_normalize_title": normalize,
         "tgdb_platform_id": lambda item: 1 if item.get("category") in ("Amazon", "GOG", "PC Mod") else None,
     }
@@ -183,24 +186,12 @@ class ArtworkProviderFailureTests(unittest.TestCase):
 
 
 
-    def test_pc_web_image_fallback_stages_only_review_candidates(self):
+    def test_web_image_search_fallback_is_absent(self):
         source = SOURCE.read_text(encoding="utf-8")
-        start = source.index("def web_image_search_and_stage(")
-        end = source.index("\ndef provider_approved_record(", start)
-        function_source = source[start:end]
-        self.assertIn("https://www.bing.com/images/search?", function_source)
-        self.assertIn('metadata.get("murl", "")', function_source)
-        self.assertIn('provider_build_records("Web Search"', function_source)
-        self.assertIn('provider_merge_review_records("Web Search"', function_source)
-        self.assertNotIn("copy_artwork_to_cache", function_source)
-
-    def test_web_search_provider_is_connected_to_review_and_approval(self):
-        source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('"Web Search": (WEB_SEARCH_CANDIDATE_DIR, WEB_SEARCH_REVIEW_MANIFEST_FILE, WEB_SEARCH_APPROVAL_FILE)', source)
-        self.assertIn('provider_read_review_records("Web Search")', source)
-        self.assertIn('provider_approved_record("Web Search", item)', source)
-        self.assertIn('provider_set_review_decision(provider, candidate, decision, reason)', source)
-
+        self.assertNotIn("web_image_search_and_stage", source)
+        self.assertNotIn("bing.com/images/search", source)
+        self.assertNotIn("WEB_SEARCH_", source)
+        self.assertNotIn('"Web Search"', source)
 
     def test_tgdb_and_libretro_network_failures_include_exception_details(self):
         source = SOURCE.read_text(encoding="utf-8")
