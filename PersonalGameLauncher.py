@@ -1991,7 +1991,10 @@ def game_artwork_inventory_records(targets, roots, approved_ids=None):
             "FolderPath": folder_path,
             "LaunchAction": launch_action,
             "ArtworkProvider": provider,
-            "TheGamesDBPlatformID": str(tgdb_platform_id({"category": category, "system": platform}) or ""),
+            "TheGamesDBPlatformID": (
+                str(tgdb_platform_id({"category": category, "system": platform}) or "")
+                if provider == "TheGamesDB" else ""
+            ),
             "TheGamesDBGameID": "",
             "ArtworkIdentity": artwork_identity,
             "ArtworkStatus": "APPROVED" if is_approved else "PENDING",
