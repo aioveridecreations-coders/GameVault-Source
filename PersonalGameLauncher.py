@@ -5075,12 +5075,12 @@ class PortableStorefrontHub(ctk.CTk):
         self.review_recover_button.pack(side="right", padx=(0, 8))
 
         ctk.CTkButton(
-            self.review_frame,
+            actions,
             text="Clean Up Unused Artwork",
-            width=235, height=32,
+            width=195, height=30,
             fg_color="#34506b", hover_color="#426783",
             command=self._cleanup_unused_artwork,
-        ).pack(anchor="w", padx=12, pady=(0, 8))
+        ).pack(side="right", padx=(0, 8))
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
@@ -5745,6 +5745,13 @@ class PortableStorefrontHub(ctk.CTk):
                     )
                     continue
                 rejected_artwork = manual_artwork_is_rejected(item)
+                if rejected_artwork:
+                    # Rejection is a final display choice, not a request for
+                    # automatic replacement or a new review candidate.
+                    game_artwork_inventory_update(
+                        GAME_ARTWORK_INVENTORY_FILE, item["id"], "REJECTED"
+                    )
+                    continue
                 if provider == "GOG":
                     state, existing_provider, existing_record = pc_artwork_existing(item)
                     if state == "ERROR":
