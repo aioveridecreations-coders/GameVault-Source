@@ -133,8 +133,8 @@ class GameArtworkInventoryTests(unittest.TestCase):
              "category": "PC Mod", "folder_path": str(folder)},
         ], self.roots)
         self.assertEqual(rows[0]["Source"], "The Simpsons Hit and Run")
-        self.assertEqual(rows[0]["ArtworkProvider"], "TheGamesDB")
-        self.assertNotEqual(rows[0]["TheGamesDBPlatformID"], "")
+        self.assertEqual(rows[0]["ArtworkProvider"], "GOG")
+        self.assertEqual(rows[0]["TheGamesDBPlatformID"], "")
 
     def test_approved_status_is_derived_from_explicit_approval_ids(self):
         folder = self.roots["Amazon"] / "Already Approved"
