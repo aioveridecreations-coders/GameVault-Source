@@ -90,7 +90,7 @@ class GameArtworkInventoryTests(unittest.TestCase):
         ], self.roots)
         self.assertEqual(len(rows), 2)
         self.assertEqual({row["LaunchAction"] for row in rows}, {"PLAY", "INSTALL"})
-        self.assertEqual({row["ArtworkProvider"] for row in rows}, {"TheGamesDB"})
+        self.assertEqual({row["ArtworkProvider"] for row in rows}, {"GOG"})
         self.assertEqual(len({row["ArtworkIdentity"] for row in rows}), 1)
 
     def test_gog_approval_identity_is_shared_by_play_and_install_rows(self):
