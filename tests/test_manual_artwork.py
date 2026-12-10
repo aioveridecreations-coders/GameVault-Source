@@ -158,7 +158,7 @@ class ManualArtworkTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('self.canvas.bind("<Button-3>", self._on_canvas_right_click)', source)
         self.assertIn('label="Change Artwork..."', source)
-        self.assertIn('label="Mark Current Artwork Incorrect"', source)
+        self.assertIn('label="Remove Artwork"', source)
         self.assertIn('label="Retry Artwork Fetch"', source)
         self.assertIn('label="Restore Previous Artwork"', source)
         self.assertIn('self.artwork_hitboxes.append((px, py, px + poster_w, py + poster_h, item))', source)
