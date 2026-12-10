@@ -52,7 +52,7 @@ class GOGArtworkTests(unittest.TestCase):
 
     def test_source_routes_and_review_pipeline(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('if source in ("GOG", "GOG Offline Installer"):', source)
+        self.assertIn('if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):', source)
         self.assertIn('provider_build_records("GOG", item, matches, error_details)', source)
         self.assertIn('provider_merge_review_records("GOG", records)', source)
         self.assertIn('GOG_APPROVAL_FILE', source)
