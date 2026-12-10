@@ -91,6 +91,25 @@ class GOGArtworkTests(unittest.TestCase):
         self.assertIn('provider_merge_review_records("Libretro", records, item=item)', source)
         self.assertIn('if not manual_artwork_reset_display(item):', source)
 
+    def test_removed_gog_artwork_bypasses_old_approval(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn(
+            'approved_record = None if (rejected_artwork or manual_artwork_is_reset(item)) else provider_approved_record(provider, item)',
+            source,
+        )
+        self.assertIn(
+            'if not rejected_artwork and not manual_artwork_is_reset(item) and review_ok and any(',
+            source,
+        )
+
+    def test_explicit_approval_replaces_existing_cached_cover(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index('def copy_artwork_to_cache(')
+        end = source.index('def game_artwork_inventory_roots()', start)
+        body = source[start:end]
+        self.assertNotIn('if tgdb_valid_image(dest_path):\\n            return True', body)
+        self.assertIn('os.replace(str(temp_path), str(dest_path))', body)
+
     def test_review_cleanup_button_shares_right_aligned_actions_row(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('text="Clean Up Unused Artwork"', source)
