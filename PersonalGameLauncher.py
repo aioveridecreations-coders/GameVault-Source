@@ -2796,6 +2796,26 @@ def libretro_fetch_and_stage(item, error_details=None):
     if not matches:
         return ("CDN_ERROR" if index_error and not entries else "EMPTY"), 0, 0
     records = provider_build_records("Libretro", item, matches, error_details)
+    # An indexed ROM-dump filename can point to a missing/invalid image.
+    # Only on download failure, try other actual indexed files for the same
+    # complete base game title on the same console. Never guess URLs.
+    if not records:
+        original_names = {str(match.get("name", "")) for match in matches}
+        base = libretro_base_title(item.get("title", ""))
+        alternatives = sorted(
+            (entry for entry in entries
+             if isinstance(entry, dict)
+             and str(entry.get("type", "file")).lower() == "file"
+             and str(entry.get("name", "")).lower().endswith(".png")
+             and str(entry.get("name", "")) not in original_names
+             and libretro_base_title(Path(str(entry.get("name", ""))).stem) == base),
+            key=lambda entry: str(entry.get("name", "")).casefold(),
+        )
+        for alternative in alternatives[:6]:
+            fallback_records = provider_build_records("Libretro", item, [alternative], error_details)
+            if fallback_records:
+                records = fallback_records
+                break
     if records and not provider_merge_review_records("Libretro", records):
         return "MANIFEST_ERROR", len(matches), 0
     if not records and error_details is not None and not error_details:
