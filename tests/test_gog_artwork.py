@@ -68,6 +68,13 @@ class GOGArtworkTests(unittest.TestCase):
         self.assertIn('if digest == fingerprint:', source)
         self.assertIn('old["SelectionStatus"] = "PENDING"', source)
 
+    def test_reset_artwork_action_and_refetch_state(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('label="Reset Artwork / Fix Display"', source)
+        self.assertIn('def manual_artwork_reset_display(item: dict)', source)
+        self.assertIn('manual_artwork_is_reset(item)', source)
+        self.assertIn('old["SelectionStatus"] = "PENDING"', source)
+
     def test_review_cleanup_button_shares_right_aligned_actions_row(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('text="Clean Up Unused Artwork"', source)
@@ -112,7 +119,7 @@ class GOGArtworkTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):', source)
         self.assertIn('provider_build_records("GOG", item, matches, error_details)', source)
-        self.assertIn('provider_merge_review_records("GOG", records)', source)
+        self.assertIn('provider_merge_review_records("GOG", records, item=item)', source)
         self.assertIn('GOG_APPROVAL_FILE', source)
         self.assertIn('gog_fetch_and_stage(item, item_errors)', source)
 
