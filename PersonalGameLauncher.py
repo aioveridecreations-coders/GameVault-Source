@@ -2538,10 +2538,16 @@ def gog_verified_mafia_ii_page_match(item, error_details=None):
             page = response.read().decode("utf-8", errors="replace")
         metadata = {}
         for tag in re.findall(r"<meta\\b[^>]*>", page, flags=re.IGNORECASE):
-            name = re.search(r'(?:property|name)\\s*=\\s*["\\']([^"\\']+)["\\']', tag, re.IGNORECASE)
-            value = re.search(r'content\\s*=\\s*["\\']([^"\\']+)["\\']', tag, re.IGNORECASE)
-            if name and value:
-                metadata[name.group(1).casefold()] = html.unescape(value.group(1))
+            attributes = dict(
+                (key.casefold(), html.unescape(value))
+                for key, value in re.findall(
+                    r"""([a-zA-Z_:][-a-zA-Z0-9_:]*)\s*=\s*["']([^"']*)["']""",
+                    tag,
+                )
+            )
+            key = attributes.get("property") or attributes.get("name")
+            if key:
+                metadata[key.casefold()] = attributes.get("content", "")
         page_title = metadata.get("og:title", "")
         image_url = metadata.get("og:image", "")
         if "mafia ii definitive edition" not in gog_normalize_title(page_title):
