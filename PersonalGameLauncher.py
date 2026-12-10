@@ -1626,11 +1626,17 @@ def tgdb_recover_existing_candidate_queue():
     }
 
 
+TGDB_QUOTA_EXHAUSTED_THIS_SESSION = False
+
+
 def tgdb_search_and_stage(item: dict, error_details=None):
     """Search TheGamesDB only; download front-boxart candidates into the review area."""
     def note(message):
         if error_details is not None:
             error_details.append(str(message)[:300])
+    if TGDB_QUOTA_EXHAUSTED_THIS_SESSION:
+        note("TheGamesDB HTTP 429: quota/rate limit reached; remaining requests skipped this session.")
+        return "QUOTA_EXHAUSTED", 0, 0, 0
     if not TGDB_KEY_FILE.is_file():
         note("TheGamesDB API key file is missing.")
         return "TOKEN_MISSING", 0, 0, 0
@@ -1666,7 +1672,7 @@ def tgdb_search_and_stage(item: dict, error_details=None):
         )
         # TheGamesDB can throttle bursts. Space requests and retry temporary
         # 429/503 responses with bounded backoff; never retry bad input or auth errors.
-        global TGDB_LAST_REQUEST_AT
+        global TGDB_LAST_REQUEST_AT, TGDB_QUOTA_EXHAUSTED_THIS_SESSION
         for attempt in range(3):
             elapsed = time.monotonic() - TGDB_LAST_REQUEST_AT
             if elapsed < TGDB_MIN_REQUEST_INTERVAL:
@@ -1679,7 +1685,11 @@ def tgdb_search_and_stage(item: dict, error_details=None):
             except Exception as request_exc:
                 TGDB_LAST_REQUEST_AT = time.monotonic()
                 status_code = getattr(request_exc, "code", None)
-                if status_code not in (429, 503) or attempt >= 2:
+                if status_code == 429:
+                    TGDB_QUOTA_EXHAUSTED_THIS_SESSION = True
+                    note("TheGamesDB HTTP 429: stopping requests for this session; no retry.")
+                    raise
+                if status_code != 503 or attempt >= 2:
                     raise
                 retry_after = ""
                 headers = getattr(request_exc, "headers", None)
@@ -5701,7 +5711,7 @@ class PortableStorefrontHub(ctk.CTk):
                     no_results += 1
                 elif status in (
                     "API_ERROR", "TOKEN_MISSING", "TOKEN_ERROR", "TOKEN_INVALID",
-                    "CDN_ERROR", "UNSUPPORTED", "UNSUPPORTED_PLATFORM", "MANIFEST_ERROR", "ERROR",
+                    "CDN_ERROR", "UNSUPPORTED", "UNSUPPORTED_PLATFORM", "MANIFEST_ERROR", "ERROR", "QUOTA_EXHAUSTED",
                 ):
                     api_errors += 1
                 self.set_status(
