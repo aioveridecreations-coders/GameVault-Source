@@ -215,7 +215,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
             "libretro_candidate_matches": lambda item, rows: [rows[0]],
             "provider_build_records": stage,
             "provider_merge_review_records": lambda provider, rows: True,
-            "libretro_base_title": lambda title: re.sub(r"\\s*\\([^)]*\\)", "", title).strip().casefold(),
+            "libretro_base_title": lambda title: re.sub(r"\s*\([^)]*\)", "", title).strip().casefold(),
             "Path": Path,
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
