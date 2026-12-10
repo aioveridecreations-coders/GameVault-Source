@@ -192,6 +192,64 @@ class ArtworkProviderFailureTests(unittest.TestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["libretro_candidate_matches"]
 
+    def test_libretro_failed_exact_download_retries_only_same_game_and_system(self):
+        from unittest.mock import Mock
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                    and n.name == "libretro_fetch_and_stage")
+        calls = []
+        entries = [
+            {"name": "Battle City (Japan) (En).png", "type": "file"},
+            {"name": "Battle City (USA).png", "type": "file"},
+            {"name": "Battle City (Europe).png", "type": "file"},
+            {"name": "Battle City 2 (USA).png", "type": "file"},
+        ]
+        def stage(provider, item, matches, errors):
+            calls.append(matches[0]["name"])
+            if matches[0]["name"] == "Battle City (Japan) (En).png":
+                return []
+            return [{"GameVaultItemID": "nes-battle-city"}]
+        ns = {
+            "LIBRETRO_SYSTEM_REPOS": {"NES": "Nintendo_-_Nintendo_Entertainment_System"},
+            "libretro_boxart_index": lambda repo: entries,
+            "libretro_candidate_matches": lambda item, rows: [rows[0]],
+            "provider_build_records": stage,
+            "provider_merge_review_records": lambda provider, rows: True,
+            "libretro_base_title": lambda title: re.sub(r"\\s*\\([^)]*\\)", "", title).strip().casefold(),
+            "Path": Path,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
+        result = ns["libretro_fetch_and_stage"](
+            {"system": "NES", "title": "Battle City (Japan) (En)"}, [])
+        self.assertEqual(result, ("CANDIDATES", 1, 1))
+        self.assertEqual(calls, [
+            "Battle City (Japan) (En).png", "Battle City (Europe).png",
+        ])
+        self.assertNotIn("Battle City 2 (USA).png", calls)
+
+    def test_libretro_fallback_does_not_run_after_success(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                    and n.name == "libretro_fetch_and_stage")
+        calls = []
+        entry = {"name": "Goonies (Japan).png", "type": "file"}
+        def stage(provider, item, matches, errors):
+            calls.append(matches[0]["name"])
+            return [{"GameVaultItemID": "nes-goonies"}]
+        ns = {
+            "LIBRETRO_SYSTEM_REPOS": {"NES": "Nintendo_-_Nintendo_Entertainment_System"},
+            "libretro_boxart_index": lambda repo: [entry],
+            "libretro_candidate_matches": lambda item, rows: [rows[0]],
+            "provider_build_records": stage,
+            "provider_merge_review_records": lambda provider, rows: True,
+            "libretro_base_title": lambda title: title.casefold(),
+            "Path": Path,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
+        self.assertEqual(ns["libretro_fetch_and_stage"](
+            {"system": "NES", "title": "Goonies"}, []), ("CANDIDATES", 1, 1))
+        self.assertEqual(calls, ["Goonies (Japan).png"])
+
     def test_libretro_stages_only_one_of_duplicate_rom_dump_variants(self):
         matcher = self.load_libretro_matcher()
         title = "Adventures of Rad Gravity, The"
