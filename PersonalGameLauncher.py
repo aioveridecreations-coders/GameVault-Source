@@ -5481,6 +5481,13 @@ class PortableStorefrontHub(ctk.CTk):
                     game_artwork_inventory_update(
                         GAME_ARTWORK_INVENTORY_FILE, target_id, "APPROVED"
                     )
+            if applied:
+                for target_id in sorted(value for value in target_ids if value):
+                    manual_artwork_clear_rejection({
+                        "id": target_id, "media_type": "GAMES",
+                        "kind": "game", "title": title,
+                    })
+                self.schedule_redraw()
             return applied
 
         media_type = str(candidate.get("MediaType", "")).strip().upper()
