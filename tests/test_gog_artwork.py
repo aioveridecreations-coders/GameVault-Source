@@ -75,6 +75,17 @@ class GOGArtworkTests(unittest.TestCase):
         self.assertIn('manual_artwork_is_reset(item)', source)
         self.assertIn('old["SelectionStatus"] = "PENDING"', source)
 
+    def test_approval_clears_old_rejection_and_refreshes_poster(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('manual_artwork_clear_rejection({', source)
+        self.assertIn('self.schedule_redraw()', source)
+
+    def test_mafia_ii_exact_gog_page_fallback(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('https://www.gog.com/en/game/mafia_ii_definitive_edition', source)
+        self.assertIn('gog_verified_mafia_ii_page_match(item, error_details)', source)
+        self.assertIn('if "mafia ii definitive edition" not in gog_normalize_title(page_title):', source)
+
     def test_review_cleanup_button_shares_right_aligned_actions_row(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('text="Clean Up Unused Artwork"', source)
