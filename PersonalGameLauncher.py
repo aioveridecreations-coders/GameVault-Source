@@ -2974,6 +2974,7 @@ def archive_and_clear_artwork_review_queue():
         (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv"),
         (LIBRETRO_REVIEW_MANIFEST_FILE, archive_root / "Libretro-Artwork-Candidates.csv"),
         (X360DB_REVIEW_MANIFEST_FILE, archive_root / "x360db-Artwork-Candidates.csv"),
+        (GOG_REVIEW_MANIFEST_FILE, archive_root / "GOG-Artwork-Candidates.csv"),
         (TMDB_CANDIDATE_DIR, archive_root / "Candidates" / "TMDB"),
         (TGDB_CANDIDATE_DIR, archive_root / "Candidates" / "TheGamesDB"),
         (LIBRETRO_CANDIDATE_DIR, archive_root / "Candidates" / "Libretro"),
