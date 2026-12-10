@@ -4948,13 +4948,17 @@ class PortableStorefrontHub(ctk.CTk):
         self.review_empty_label = None
 
         heading = ctk.CTkFrame(self.review_frame, fg_color="transparent")
-        heading.pack(fill="x", padx=12, pady=(12, 8))
+        heading.pack(fill="x", padx=12, pady=(12, 4))
         ctk.CTkLabel(
             heading, text="Artwork Review Queue",
             font=ctk.CTkFont(size=22, weight="bold"), text_color="#ffffff",
-        ).pack(anchor="w", side="left")
+        ).pack(anchor="w")
+        # Keep the action buttons on their own line instead of squeezing the
+        # heading and candidate counts into the same horizontal row.
+        actions = ctk.CTkFrame(self.review_frame, fg_color="transparent")
+        actions.pack(fill="x", padx=12, pady=(0, 4))
         ctk.CTkButton(
-            heading,
+            actions,
             text="Archive & Clear Pending Queue",
             width=220,
             height=30,
@@ -4963,7 +4967,7 @@ class PortableStorefrontHub(ctk.CTk):
             command=self._archive_and_clear_review_queue,
         ).pack(side="right")
         ctk.CTkButton(
-            heading,
+            actions,
             text="Revalidate TMDB Pending",
             width=190,
             height=30,
@@ -4972,7 +4976,7 @@ class PortableStorefrontHub(ctk.CTk):
             command=self._revalidate_tmdb_pending_candidates,
         ).pack(side="right", padx=(0, 8))
         self.review_recover_button = ctk.CTkButton(
-            heading,
+            actions,
             text="Recover Existing Game Candidates",
             width=225,
             height=30,
@@ -5020,7 +5024,7 @@ class PortableStorefrontHub(ctk.CTk):
             str(r.get("CandidateTitle", "")).casefold(),
         ))
         self.review_count_label = ctk.CTkLabel(
-            heading,
+            self.review_frame,
             text=f"{len(pending)} pending candidate(s)  •  "
                  f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
                  f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}  •  "
@@ -5029,7 +5033,7 @@ class PortableStorefrontHub(ctk.CTk):
                  f"GOG: {sum(1 for r in pending if r['Provider'] == 'GOG')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         )
-        self.review_count_label.pack(anchor="w", pady=(4, 0))
+        self.review_count_label.pack(anchor="w", padx=14, pady=(0, 8))
 
         if not pending:
             self.review_empty_label = ctk.CTkLabel(
