@@ -41,6 +41,15 @@ class GOGArtworkTests(unittest.TestCase):
     def test_missing_id_excluded(self):
         self.assertFalse(match({"title": "Dishonored 2"}, [self.product(id="")]))
 
+    def test_gog_first_fallback_and_cross_provider_reuse(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):', source)
+        self.assertIn('if provider == "GOG" and status == "EMPTY":', source)
+        self.assertIn('pc_artwork_existing(item)', source)
+        self.assertIn('if state in ("MANUAL", "PENDING"):', source)
+        self.assertIn('if state == "APPROVED" and not rejected_artwork:', source)
+        self.assertIn('TGDB_QUOTA_EXHAUSTED_THIS_SESSION = True', source)
+
     def test_source_routes_and_review_pipeline(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('if source in ("GOG", "GOG Offline Installer"):', source)
