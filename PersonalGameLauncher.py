@@ -2476,6 +2476,8 @@ GOG_VERIFIED_PRODUCT_IDS = {
 def gog_search_queries(title):
     """Use short, punctuation-safe searches only for verified problem titles."""
     normalized = artwork_provider_normalize_title(title)
+    if normalized == "mafia ii definitive edition":
+        return [title, "Mafia II", "Mafia"]
     if normalized == "the outer worlds spacer s choice edition":
         return [title, "The Outer Worlds"]
     return [title]
@@ -3921,17 +3923,14 @@ def fetch_online_cover(item: dict, dest_path: Path) -> bool:
 
 
 def crop_and_resize_poster(im: Image.Image, width: int, height: int) -> Image.Image:
-    target_ratio = width / height
-    src_ratio = im.width / im.height
-    if src_ratio > target_ratio:
-        new_w = int(im.height * target_ratio)
-        offset = (im.width - new_w) // 2
-        im = im.crop((offset, 0, offset + new_w, im.height))
-    else:
-        new_h = int(im.width / target_ratio)
-        offset = max(0, (im.height - new_h) // 3)
-        im = im.crop((0, offset, im.width, min(im.height, offset + new_h)))
-    return im.resize((width, height), Image.Resampling.LANCZOS)
+    """Contain game cover artwork within the card without losing its edges."""
+    if im.width <= 0 or im.height <= 0:
+        return Image.new("RGB", (width, height), "#101018")
+    fitted = im.copy()
+    fitted.thumbnail((width, height), Image.Resampling.LANCZOS)
+    result = Image.new("RGB", (width, height), "#101018")
+    result.paste(fitted, ((width - fitted.width) // 2, (height - fitted.height) // 2))
+    return result
 
 
 
@@ -5655,7 +5654,7 @@ class PortableStorefrontHub(ctk.CTk):
                         api_errors += 1
                         scan_error_details.append("Could not read existing PC artwork review manifest.")
                         continue
-                    if state in ("MANUAL", "PENDING"):
+                    if state == "MANUAL" or (state == "PENDING" and not rejected_artwork):
                         game_artwork_inventory_update(
                             GAME_ARTWORK_INVENTORY_FILE, item["id"],
                             "MANUAL" if state == "MANUAL" else "PENDING"
