@@ -2348,7 +2348,7 @@ def provider_merge_review_records(provider, incoming_records, item=None):
                     old[field] = row[field]
             # Explicit re-fetch after rejecting the displayed cover can
             # reopen a different image for review, never auto-approve it.
-            if item is not None and manual_artwork_is_rejected(item):
+            if item is not None and (manual_artwork_is_rejected(item) or manual_artwork_is_reset(item)):
                 old["SelectionStatus"] = "PENDING"
                 old["ReviewReason"] = ""
         else:
@@ -2946,6 +2946,8 @@ def pc_artwork_existing(item):
     """Return (state, provider, record); never reinterpret an arbitrary cache image as approved."""
     if manual_artwork_is_selected(item):
         return "MANUAL", "", None
+    if manual_artwork_is_reset(item):
+        return "", "", None
     for provider in ("GOG", "TheGamesDB"):
         approved = (
             provider_approved_record(provider, item) if provider == "GOG"
@@ -4182,6 +4184,29 @@ def manual_artwork_reject(item: dict) -> bool:
     return manual_artwork_write_state(state)
 
 
+def manual_artwork_reset_display(item: dict) -> bool:
+    """Temporarily hide artwork and request review on the next explicit fetch."""
+    identity = manual_artwork_identity(item)
+    if not identity or str(item.get("media_type", "")).upper() == "MUSIC":
+        return False
+    state = manual_artwork_read_state()
+    if state is None:
+        return False
+    previous = state["items"].get(identity, {})
+    state["items"][identity] = {
+        "status": "RESET",
+        "path": str(previous.get("path", "")) if isinstance(previous, dict) else "",
+        "history": list(previous.get("history", [])) if isinstance(previous, dict) else [],
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    return manual_artwork_write_state(state)
+
+
+def manual_artwork_is_reset(item: dict) -> bool:
+    record = manual_artwork_record(item)
+    return bool(record and record.get("status") == "RESET")
+
+
 def manual_artwork_rejected_cache_matches(item: dict, cache_path: Path) -> bool:
     record = manual_artwork_record(item)
     if not record or record.get("status") != "REJECTED":
@@ -4266,7 +4291,7 @@ def build_poster_image(item: dict, width: int, height: int) -> Image.Image:
 
     # 3. Cached artwork, unless this exact image was explicitly rejected.
     art_file = HDD_ART / f"{item['id']}.jpg"
-    rejected_cache = manual_artwork_rejected_cache_matches(item, art_file)
+    rejected_cache = manual_artwork_rejected_cache_matches(item, art_file) or manual_artwork_is_reset(item)
     if not rejected_cache and not art_file.exists() and item.get("folder_path") and item.get("media_type") != "MUSIC":
         folder = Path(item["folder_path"])
         if folder.exists():
@@ -5765,19 +5790,19 @@ class PortableStorefrontHub(ctk.CTk):
                         api_errors += 1
                         scan_error_details.append("Could not read existing PC artwork review manifest.")
                         continue
-                    if state == "MANUAL" or (state == "PENDING" and not rejected_artwork):
+                    if state == "MANUAL" or (state == "PENDING" and not rejected_artwork and not manual_artwork_is_reset(item)):
                         game_artwork_inventory_update(
                             GAME_ARTWORK_INVENTORY_FILE, item["id"],
                             "MANUAL" if state == "MANUAL" else "PENDING"
                         )
                         continue
-                    if state == "" and not rejected_artwork and tgdb_valid_image(HDD_ART / f"{item['id']}.jpg"):
+                    if state == "" and not rejected_artwork and not manual_artwork_is_reset(item) and tgdb_valid_image(HDD_ART / f"{item['id']}.jpg"):
                         # Preserve an existing valid poster without declaring it approved.
                         game_artwork_inventory_update(
                             GAME_ARTWORK_INVENTORY_FILE, item["id"], "EXISTING"
                         )
                         continue
-                    if state == "APPROVED" and not rejected_artwork:
+                    if state == "APPROVED" and not rejected_artwork and not manual_artwork_is_reset(item):
                         cache_image = HDD_ART / f"{item['id']}.jpg"
                         if existing_provider == "TheGamesDB":
                             restored = fetch_thegamesdb_approved_cover(item, cache_image)
@@ -6596,6 +6621,10 @@ class PortableStorefrontHub(ctk.CTk):
                     command=lambda selected=dict(item): self._mark_item_artwork_incorrect(selected),
                 )
                 menu.add_command(
+                    label="Reset Artwork / Fix Display",
+                    command=lambda selected=dict(item): self._reset_item_artwork_display(selected),
+                )
+                menu.add_command(
                     label="Restore Previous Artwork",
                     command=lambda selected=dict(item): self._restore_item_artwork(selected),
                 )
@@ -6643,6 +6672,20 @@ class PortableStorefrontHub(ctk.CTk):
         self.set_status(
             f"Artwork marked incorrect for '{item.get('title', 'item')}'. "
             "The original image file was preserved."
+        )
+
+    def _reset_item_artwork_display(self, item):
+        if not manual_artwork_reset_display(item):
+            messagebox.showerror(
+                "Artwork Reset Failed",
+                "GameVault could not save the artwork reset state.",
+            )
+            return
+        self.photo_cache.clear()
+        self.schedule_redraw()
+        self.set_status(
+            f"Artwork reset for '{item.get('title', 'item')}'. "
+            "Run Fetch Cover Art to find and review the artwork again."
         )
 
     def _restore_item_artwork(self, item):
