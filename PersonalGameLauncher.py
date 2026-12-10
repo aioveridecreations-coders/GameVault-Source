@@ -5599,6 +5599,12 @@ class PortableStorefrontHub(ctk.CTk):
                             "MANUAL" if state == "MANUAL" else "PENDING"
                         )
                         continue
+                    if state == "" and not rejected_artwork and tgdb_valid_image(HDD_ART / f"{item['id']}.jpg"):
+                        # Preserve an existing valid poster without declaring it approved.
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "EXISTING"
+                        )
+                        continue
                     if state == "APPROVED" and not rejected_artwork:
                         cache_image = HDD_ART / f"{item['id']}.jpg"
                         if existing_provider == "TheGamesDB":
