@@ -473,7 +473,8 @@ class AdditionalArtworkProviderMatchingTests(unittest.TestCase):
         source = ART_PROVIDER_SOURCE.read_text(encoding="utf-8")
         self.assertIn('if source == "Xbox 360" or system.casefold() == "xbox 360":', source)
         self.assertIn('if source == "ROMs" and system in LIBRETRO_SYSTEM_REPOS:', source)
-        self.assertIn('return "TheGamesDB"', source)
+        self.assertIn('return "GOG"', source)
+        self.assertIn('tgdb_search_and_stage(item, item_errors)', source)
         self.assertIn("game_artwork_inventory_records(", source)
         self.assertIn("game_artwork_inventory_write(GAME_ARTWORK_INVENTORY_FILE, inventory)", source)
 
