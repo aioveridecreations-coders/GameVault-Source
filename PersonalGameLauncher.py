@@ -1991,10 +1991,8 @@ def game_artwork_inventory_provider(item, source):
         return "x360db"
     if source == "ROMs" and system in LIBRETRO_SYSTEM_REPOS:
         return "Libretro"
-    if source in ("GOG", "GOG Offline Installer"):
+    if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):
         return "GOG"
-    if source in ("Amazon", "The Simpsons Hit and Run"):
-        return "TheGamesDB"
     return ""
 
 
@@ -2794,6 +2792,56 @@ def provider_approved_record(provider, item):
         and str(row.get("ArtworkURL", "")).strip()
     ]
     return matches[0] if len(matches) == 1 else None
+
+
+def pc_artwork_same_title(item, row):
+    """Share PC artwork decisions across providers and GOG play/install entries."""
+    if str(item.get("category", "")).casefold() not in ("amazon", "gog", "pc mod"):
+        return False
+    return (
+        str(row.get("GameVaultCategory", "")).strip().casefold()
+        == str(item.get("category", "")).strip().casefold()
+        and artwork_provider_normalize_title(row.get("GameVaultTitle", ""))
+        == artwork_provider_normalize_title(item.get("title", ""))
+    )
+
+
+def pc_artwork_existing(item):
+    """Return (state, provider, record); never reinterpret an arbitrary cache image as approved."""
+    if manual_artwork_is_selected(item):
+        return "MANUAL", "", None
+    for provider in ("GOG", "TheGamesDB"):
+        approved = (
+            provider_approved_record(provider, item) if provider == "GOG"
+            else tgdb_approved_record(item)
+        )
+        if approved is None and provider == "GOG":
+            ok, rows = provider_read_review_records("GOG")
+            if ok:
+                approved = next((row for row in rows
+                    if str(row.get("SelectionStatus", "")).upper() == "SELECTED"
+                    and pc_artwork_same_title(item, row)), None)
+        if approved is not None:
+            return "APPROVED", provider, approved
+    for provider in ("GOG", "TheGamesDB"):
+        ok, rows = (
+            provider_read_review_records("GOG") if provider == "GOG"
+            else tgdb_read_review_records()
+        )
+        if not ok:
+            return "ERROR", provider, None
+        for row in rows:
+            if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING"):
+                continue
+            if not pc_artwork_same_title(item, row):
+                continue
+            candidate = (
+                provider_candidate_path("GOG", row) if provider == "GOG"
+                else tgdb_candidate_path(row)
+            )
+            if candidate is not None:
+                return "PENDING", provider, row
+    return "", "", None
 
 
 def tmdb_scan_movies_and_tv_targets():
@@ -5529,6 +5577,33 @@ class PortableStorefrontHub(ctk.CTk):
                     )
                     continue
                 rejected_artwork = manual_artwork_is_rejected(item)
+                if provider == "GOG":
+                    state, existing_provider, existing_record = pc_artwork_existing(item)
+                    if state == "ERROR":
+                        api_errors += 1
+                        scan_error_details.append("Could not read existing PC artwork review manifest.")
+                        continue
+                    if state in ("MANUAL", "PENDING"):
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"],
+                            "MANUAL" if state == "MANUAL" else "PENDING"
+                        )
+                        continue
+                    if state == "APPROVED" and not rejected_artwork:
+                        cache_image = HDD_ART / f"{item['id']}.jpg"
+                        if existing_provider == "TheGamesDB":
+                            restored = fetch_thegamesdb_approved_cover(item, cache_image)
+                        else:
+                            candidate = provider_candidate_path("GOG", existing_record)
+                            restored = tgdb_valid_image(cache_image) or (
+                                candidate is not None and copy_artwork_to_cache(candidate, cache_image)
+                            )
+                        if not restored:
+                            download_errors += 1
+                        game_artwork_inventory_update(
+                            GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED"
+                        )
+                        continue
                 if provider == "TheGamesDB":
                     approved_record = None if rejected_artwork else tgdb_approved_record(item)
                     if approved_record is not None:
@@ -5585,6 +5660,16 @@ class PortableStorefrontHub(ctk.CTk):
                         else libretro_fetch_and_stage(item, item_errors)
                     )
                     failed = 1 if status == "DOWNLOAD_ERROR" else 0
+                    if provider == "GOG" and status == "EMPTY":
+                        # A confirmed GOG no-match is the only reason to try TheGamesDB.
+                        # API errors and failed downloads must never trigger fallback.
+                        provider_counts["TheGamesDB"] += 1
+                        fallback_status, fallback_found, fallback_saved, fallback_failed = (
+                            tgdb_search_and_stage(item, item_errors)
+                        )
+                        status, found, saved, failed = (
+                            fallback_status, fallback_found, fallback_saved, fallback_failed
+                        )
 
                 scan_error_details.extend(item_errors)
                 matched += found
