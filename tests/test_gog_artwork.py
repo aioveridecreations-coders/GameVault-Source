@@ -57,9 +57,18 @@ class GOGArtworkTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('return [title, "Mafia II", "Mafia"]', source)
 
-    def test_rejected_pending_pc_artwork_is_not_skipped(self):
+    def test_rejected_pc_artwork_does_not_trigger_replacement_scan(self):
         source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('if rejected_artwork:', source)
+        self.assertIn('GAME_ARTWORK_INVENTORY_FILE, item["id"], "REJECTED"', source)
         self.assertIn('state == "PENDING" and not rejected_artwork', source)
+
+    def test_review_cleanup_button_shares_right_aligned_actions_row(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('text="Clean Up Unused Artwork"', source)
+        start = source.index('text="Clean Up Unused Artwork"')
+        self.assertIn('actions,', source[start - 100:start])
+        self.assertIn('.pack(side="right", padx=(0, 8))', source[start:start + 220])
 
     def test_game_posters_use_aspect_ratio_containment(self):
         source = SOURCE.read_text(encoding="utf-8")
