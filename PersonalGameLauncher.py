@@ -767,6 +767,10 @@ X360DB_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "x360db-Artwork-Candidates.csv"
 X360DB_APPROVAL_FILE = TGDB_CONFIG_DIR / "x360db-Artwork-Selection.csv"
 X360DB_METADATA_DIR = HDD_GAMES / "_GameVault" / "Metadata" / "x360db"
 X360DB_INDEX_URL = "https://raw.githubusercontent.com/xenia-manager/x360db/main/games.json"
+GOG_CANDIDATE_DIR = HDD_GAMES / "_GameVault" / "Artwork" / "Candidates" / "GOG"
+GOG_REVIEW_MANIFEST_FILE = TGDB_REVIEW_DIR / "GOG-Artwork-Candidates.csv"
+GOG_APPROVAL_FILE = TGDB_CONFIG_DIR / "GOG-Artwork-Selection.csv"
+GOG_CATALOG_URL = "https://catalog.gog.com/v1/catalog"
 ART_PROVIDER_CACHE_TTL = 30 * 24 * 60 * 60
 
 # Explicit repository-title aliases for known regional/catalogue naming differences.
@@ -1987,7 +1991,9 @@ def game_artwork_inventory_provider(item, source):
         return "x360db"
     if source == "ROMs" and system in LIBRETRO_SYSTEM_REPOS:
         return "Libretro"
-    if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):
+    if source in ("GOG", "GOG Offline Installer"):
+        return "GOG"
+    if source in ("Amazon", "The Simpsons Hit and Run"):
         return "TheGamesDB"
     return ""
 
@@ -2188,6 +2194,7 @@ def artwork_provider_config(provider):
     configs = {
         "Libretro": (LIBRETRO_CANDIDATE_DIR, LIBRETRO_REVIEW_MANIFEST_FILE, LIBRETRO_APPROVAL_FILE),
         "x360db": (X360DB_CANDIDATE_DIR, X360DB_REVIEW_MANIFEST_FILE, X360DB_APPROVAL_FILE),
+        "GOG": (GOG_CANDIDATE_DIR, GOG_REVIEW_MANIFEST_FILE, GOG_APPROVAL_FILE),
     }
     return configs.get(str(provider or "").strip())
 
@@ -2441,6 +2448,60 @@ def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
     return payload
+
+
+def gog_catalog_matches(item, products):
+    """Only exact Windows games; unverified edition aliases never match."""
+    wanted = artwork_provider_normalize_title(item.get("title", ""))
+    if not wanted or not isinstance(products, list):
+        return []
+    matches = []
+    for product in products:
+        if not isinstance(product, dict) or product.get("productType") != "game":
+            continue
+        systems = product.get("operatingSystems", [])
+        if not isinstance(systems, list) or "windows" not in [str(v).casefold() for v in systems]:
+            continue
+        title = str(product.get("title", "")).strip()
+        if artwork_provider_normalize_title(title) != wanted:
+            continue
+        url = str(product.get("coverVertical", "") or "").strip()
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+            continue
+        game_id = str(product.get("id", "") or "").strip()
+        if game_id:
+            matches.append({"id": game_id, "title": title, "download_url": url})
+    return matches[:1]
+
+
+def gog_fetch_and_stage(item, error_details=None):
+    """GOG candidate downloads enter the existing approval queue, never the live cache."""
+    title = str(item.get("title", "") or "").strip()
+    if not title:
+        return "EMPTY", 0, 0
+    try:
+        params = urllib.parse.urlencode({"query": title, "limit": 50})
+        request = urllib.request.Request(
+            GOG_CATALOG_URL + "?" + params,
+            headers={"User-Agent": "Mozilla/5.0 GameVault/2.1", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        products = payload.get("products", []) if isinstance(payload, dict) else []
+        if not isinstance(products, list):
+            raise ValueError("Invalid GOG products response")
+    except Exception as exc:
+        if error_details is not None:
+            error_details.append(f"GOG catalogue request failed: {type(exc).__name__}: {exc}")
+        return "API_ERROR", 0, 0
+    matches = gog_catalog_matches(item, products)
+    if not matches:
+        return "EMPTY", 0, 0
+    records = provider_build_records("GOG", item, matches, error_details)
+    if records and not provider_merge_review_records("GOG", records):
+        return "MANIFEST_ERROR", len(matches), 0
+    return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
 
 
 def libretro_cdn_folder(repo):
@@ -2917,6 +2978,7 @@ def archive_and_clear_artwork_review_queue():
         (TGDB_CANDIDATE_DIR, archive_root / "Candidates" / "TheGamesDB"),
         (LIBRETRO_CANDIDATE_DIR, archive_root / "Candidates" / "Libretro"),
         (X360DB_CANDIDATE_DIR, archive_root / "Candidates" / "x360db"),
+        (GOG_CANDIDATE_DIR, archive_root / "Candidates" / "GOG"),
     )
     copied = []
     try:
@@ -2954,7 +3016,8 @@ def archive_and_clear_artwork_review_queue():
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
+        gog_ok, gog_rows = provider_read_review_records("GOG")
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not gog_ok:
             raise RuntimeError("A review manifest could not be read; nothing was cleared.")
 
         # Remove only pending/undecided review rows. Preserve every SELECTED,
@@ -2973,6 +3036,7 @@ def archive_and_clear_artwork_review_queue():
             row for row in libretro_rows
             if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")
         ]
+        gog_kept = [row for row in gog_rows if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")]
         x360db_kept = [
             row for row in x360db_rows
             if str(row.get("SelectionStatus", "")).strip().upper() not in ("", "PENDING")
@@ -2981,12 +3045,14 @@ def archive_and_clear_artwork_review_queue():
         tgdb_had_file = TGDB_REVIEW_MANIFEST_FILE.exists()
         libretro_had_file = LIBRETRO_REVIEW_MANIFEST_FILE.exists()
         x360db_had_file = X360DB_REVIEW_MANIFEST_FILE.exists()
+        gog_had_file = GOG_REVIEW_MANIFEST_FILE.exists()
         if not tmdb_write_csv_atomic(TMDB_REVIEW_MANIFEST_FILE, tmdb_kept, TMDB_MANIFEST_FIELDS):
             raise RuntimeError("Could not clear pending TMDB rows.")
         write_specs = (
             (TGDB_REVIEW_MANIFEST_FILE, tgdb_kept, TGDB_REVIEW_FIELDS),
             (LIBRETRO_REVIEW_MANIFEST_FILE, libretro_kept, ART_PROVIDER_FIELDS),
             (X360DB_REVIEW_MANIFEST_FILE, x360db_kept, ART_PROVIDER_FIELDS),
+            (GOG_REVIEW_MANIFEST_FILE, gog_kept, ART_PROVIDER_FIELDS),
         )
         if not all(tgdb_write_csv_atomic(path, rows, fields) for path, rows, fields in write_specs):
             restore_specs = (
@@ -2994,6 +3060,7 @@ def archive_and_clear_artwork_review_queue():
                 (TGDB_REVIEW_MANIFEST_FILE, archive_root / "TheGamesDB-Artwork-Candidates.csv", tgdb_had_file),
                 (LIBRETRO_REVIEW_MANIFEST_FILE, archive_root / "Libretro-Artwork-Candidates.csv", libretro_had_file),
                 (X360DB_REVIEW_MANIFEST_FILE, archive_root / "x360db-Artwork-Candidates.csv", x360db_had_file),
+                (GOG_REVIEW_MANIFEST_FILE, archive_root / "GOG-Artwork-Candidates.csv", gog_had_file),
             )
             for original, backup, existed in restore_specs:
                 if existed and backup.is_file():
@@ -4801,7 +4868,8 @@ class PortableStorefrontHub(ctk.CTk):
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
+        gog_ok, gog_rows = provider_read_review_records("GOG")
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not gog_ok:
             ctk.CTkLabel(
                 self.review_frame,
                 text="Could not read one of the artwork review manifests. No changes were made.",
@@ -4820,7 +4888,7 @@ class PortableStorefrontHub(ctk.CTk):
                 record = dict(row)
                 record["Provider"] = "TheGamesDB"
                 pending.append(record)
-        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows)):
+        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows), ("GOG", gog_rows)):
             for row in rows:
                 if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                     record = dict(row)
@@ -4839,7 +4907,8 @@ class PortableStorefrontHub(ctk.CTk):
                  f"TMDB: {sum(1 for r in pending if r['Provider'] == 'TMDB')}  •  "
                  f"TheGamesDB: {sum(1 for r in pending if r['Provider'] == 'TheGamesDB')}  •  "
                  f"Libretro: {sum(1 for r in pending if r['Provider'] == 'Libretro')}  •  "
-                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}",
+                 f"x360db: {sum(1 for r in pending if r['Provider'] == 'x360db')}  •  "
+                 f"GOG: {sum(1 for r in pending if r['Provider'] == 'GOG')}",
             text_color="#a1a1aa", font=ctk.CTkFont(size=13),
         )
         self.review_count_label.pack(anchor="w", pady=(4, 0))
@@ -5122,7 +5191,7 @@ class PortableStorefrontHub(ctk.CTk):
         if source is None:
             return False
 
-        if provider in ("TheGamesDB", "Libretro", "x360db"):
+        if provider in ("TheGamesDB", "Libretro", "x360db", "GOG"):
             item_id = str(candidate.get("GameVaultItemID", "")).strip()
             if not item_id:
                 return False
@@ -5177,7 +5246,7 @@ class PortableStorefrontHub(ctk.CTk):
         provider = str(record.get("Provider", "TMDB")).strip()
         if provider == "TheGamesDB":
             return ("TheGamesDB",) + tgdb_candidate_key(record)
-        if provider in ("Libretro", "x360db"):
+        if provider in ("Libretro", "x360db", "GOG"):
             return (provider,) + provider_candidate_key(record)
         return ("TMDB",) + tmdb_candidate_record_key(record)
 
@@ -5187,11 +5256,12 @@ class PortableStorefrontHub(ctk.CTk):
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
         libretro_ok, libretro_rows = provider_read_review_records("Libretro")
         x360db_ok, x360db_rows = provider_read_review_records("x360db")
-        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok:
+        gog_ok, gog_rows = provider_read_review_records("GOG")
+        if not tmdb_ok or not tgdb_ok or not libretro_ok or not x360db_ok or not gog_ok:
             return
 
         pending_keys = set()
-        pending_tmdb = pending_tgdb = pending_libretro = pending_x360db = 0
+        pending_tmdb = pending_tgdb = pending_libretro = pending_x360db = pending_gog = 0
         for row in tmdb_rows:
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TMDB",) + tmdb_candidate_record_key(row))
@@ -5200,12 +5270,14 @@ class PortableStorefrontHub(ctk.CTk):
             if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                 pending_keys.add(("TheGamesDB",) + tgdb_candidate_key(row))
                 pending_tgdb += 1
-        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows)):
+        for provider, rows in (("Libretro", libretro_rows), ("x360db", x360db_rows), ("GOG", gog_rows)):
             for row in rows:
                 if str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING"):
                     pending_keys.add((provider,) + provider_candidate_key(row))
                     if provider == "Libretro":
                         pending_libretro += 1
+                    elif provider == "GOG":
+                        pending_gog += 1
                     else:
                         pending_x360db += 1
 
@@ -5233,12 +5305,12 @@ class PortableStorefrontHub(ctk.CTk):
                         pass
                 self.review_group_card_counts.pop(group_key, None)
 
-        total_pending = pending_tmdb + pending_tgdb + pending_libretro + pending_x360db
+        total_pending = pending_tmdb + pending_tgdb + pending_libretro + pending_x360db + pending_gog
         if self.review_count_label is not None:
             self.review_count_label.configure(
                 text=f"{total_pending} pending candidate(s)  •  "
                      f"TMDB: {pending_tmdb}  •  TheGamesDB: {pending_tgdb}  •  "
-                     f"Libretro: {pending_libretro}  •  x360db: {pending_x360db}"
+                     f"Libretro: {pending_libretro}  •  x360db: {pending_x360db}  •  GOG: {pending_gog}"
             )
         if total_pending == 0 and self.review_empty_label is None:
             self.review_empty_label = ctk.CTkLabel(
@@ -5370,14 +5442,14 @@ class PortableStorefrontHub(ctk.CTk):
 
     def _fetch_game_artwork_worker(self, group=None):
         scanned = matched = staged = no_results = download_errors = api_errors = 0
-        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0}
+        provider_counts = {"TheGamesDB": 0, "Libretro": 0, "x360db": 0, "GOG": 0}
         try:
             requested_targets = self._pending_game_artwork_targets
             self._pending_game_artwork_targets = None
             discovered_targets = tgdb_scan_allowed_game_targets()
 
             approved_ids = set()
-            for approval_path in (TGDB_APPROVAL_FILE, LIBRETRO_APPROVAL_FILE, X360DB_APPROVAL_FILE):
+            for approval_path in (TGDB_APPROVAL_FILE, LIBRETRO_APPROVAL_FILE, X360DB_APPROVAL_FILE, GOG_APPROVAL_FILE):
                 if not approval_path.is_file():
                     continue
                 try:
@@ -5506,6 +5578,8 @@ class PortableStorefrontHub(ctk.CTk):
                     status, found, saved = (
                         x360db_fetch_and_stage(item, item_errors)
                         if provider == "x360db"
+                        else gog_fetch_and_stage(item, item_errors)
+                        if provider == "GOG"
                         else libretro_fetch_and_stage(item, item_errors)
                     )
                     failed = 1 if status == "DOWNLOAD_ERROR" else 0
@@ -5564,7 +5638,8 @@ class PortableStorefrontHub(ctk.CTk):
                 f"Provider workload:\n"
                 f"  TheGamesDB: {provider_counts['TheGamesDB']}\n"
                 f"  Libretro: {provider_counts['Libretro']}\n"
-                f"  x360db: {provider_counts['x360db']}\n\n"
+                f"  x360db: {provider_counts['x360db']}\n"
+                f"  GOG: {provider_counts['GOG']}\n\n"
                 + ("Recent error details:\n" + "\n".join(f"  • {entry}" for entry in scan_error_details[:8]) + "\n\n" if scan_error_details else "")
                 + "Review candidates before selecting."
             )
