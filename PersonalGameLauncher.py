@@ -2481,9 +2481,14 @@ def gog_search_queries(title):
     return [title]
 
 
+def gog_normalize_title(value):
+    """Trademark marks are decoration, not literal title words."""
+    return artwork_provider_normalize_title(str(value or "").replace("™", "").replace("®", ""))
+
+
 def gog_catalog_matches(item, products):
     """Only exact Windows games; unverified edition aliases never match."""
-    wanted = artwork_provider_normalize_title(item.get("title", ""))
+    wanted = gog_normalize_title(item.get("title", ""))
     if not wanted or not isinstance(products, list):
         return []
     matches = []
@@ -2497,10 +2502,10 @@ def gog_catalog_matches(item, products):
             continue
         title = str(product.get("title", "")).strip()
         game_id = str(product.get("id", "") or "").strip()
-        normalized_title = artwork_provider_normalize_title(title)
+        normalized_title = gog_normalize_title(title)
         exact = normalized_title == wanted
         aliased = (verified_alias is not None and game_id == verified_alias["id"]
-                   and normalized_title in {artwork_provider_normalize_title(t) for t in verified_alias["titles"]})
+                   and normalized_title in {gog_normalize_title(t) for t in verified_alias["titles"]})
         verified = verified_id is not None and game_id == verified_id and normalized_title == wanted
         if not (exact or aliased or verified):
             continue
