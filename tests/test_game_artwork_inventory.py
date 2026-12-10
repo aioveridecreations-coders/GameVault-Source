@@ -157,6 +157,41 @@ class GameArtworkInventoryTests(unittest.TestCase):
 
 
 
+class UnusedArtworkCleanupTests(unittest.TestCase):
+    def test_cleanup_only_finds_orphan_and_rejected_candidate_images(self):
+        import csv
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            roots = [base / name for name in ("TMDB", "TheGamesDB", "Libretro", "x360db", "GOG")]
+            manifests = [base / (name + ".csv") for name in ("TMDB", "TheGamesDB", "Libretro", "x360db", "GOG")]
+            for root in roots:
+                root.mkdir()
+            for manifest in manifests:
+                with manifest.open("w", encoding="utf-8", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=["SelectionStatus", "CandidateImage", "LocalImage"])
+                    writer.writeheader()
+            for name, status in (("pending.img", "PENDING"), ("approved.img", "SELECTED"),
+                                 ("rejected.img", "REJECTED")):
+                (roots[4] / name).write_bytes(b"test image")
+                with manifests[4].open("a", encoding="utf-8", newline="") as stream:
+                    csv.DictWriter(stream, fieldnames=["SelectionStatus", "CandidateImage", "LocalImage"]).writerow(
+                        {"SelectionStatus": status, "CandidateImage": name})
+            (roots[4] / "orphan.img").write_bytes(b"test image")
+            (roots[4] / "notes.txt").write_text("keep")
+            tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+            node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                        and n.name == "unused_artwork_cleanup_plan")
+            ns = {"Path": Path, "csv": csv}
+            for prefix, root, manifest in zip(
+                ("TMDB", "TGDB", "LIBRETRO", "X360DB", "GOG"), roots, manifests
+            ):
+                ns[prefix + "_CANDIDATE_DIR"] = root
+                ns[prefix + "_REVIEW_MANIFEST_FILE"] = manifest
+            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
+            found = {path.name for path in ns["unused_artwork_cleanup_plan"]()}
+            self.assertEqual(found, {"rejected.img", "orphan.img"})
+
+
 class ArtworkProviderFailureTests(unittest.TestCase):
     def load_libretro_matcher(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
