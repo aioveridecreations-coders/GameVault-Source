@@ -57,11 +57,16 @@ class GOGArtworkTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('return [title, "Mafia II", "Mafia"]', source)
 
-    def test_rejected_pc_artwork_does_not_trigger_replacement_scan(self):
+    def test_rejected_pc_artwork_is_eligible_for_explicit_refetch(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('if rejected_artwork:', source)
-        self.assertIn('GAME_ARTWORK_INVENTORY_FILE, item["id"], "REJECTED"', source)
-        self.assertIn('state == "PENDING" and not rejected_artwork', source)
+        self.assertNotIn('GAME_ARTWORK_INVENTORY_FILE, item["id"], "REJECTED"', source)
+        self.assertIn('if state == "APPROVED" and not rejected_artwork:', source)
+        self.assertIn('provider_merge_review_records("GOG", records, item=item)', source)
+
+    def test_rejected_image_is_filtered_before_review_staging(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('if digest == fingerprint:', source)
+        self.assertIn('old["SelectionStatus"] = "PENDING"', source)
 
     def test_review_cleanup_button_shares_right_aligned_actions_row(self):
         source = SOURCE.read_text(encoding="utf-8")
