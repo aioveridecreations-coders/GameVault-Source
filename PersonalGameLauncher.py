@@ -2525,6 +2525,39 @@ def gog_catalog_matches(item, products):
     return matches[:1]
 
 
+def gog_verified_mafia_ii_page_match(item, error_details=None):
+    """Fallback to the user's exact GOG product page, not unrelated search hits."""
+    if gog_normalize_title(item.get("title", "")) != "mafia ii definitive edition":
+        return []
+    url = "https://www.gog.com/en/game/mafia_ii_definitive_edition"
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 GameVault/2.1"}
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        metadata = {}
+        for tag in re.findall(r"<meta\\b[^>]*>", page, flags=re.IGNORECASE):
+            name = re.search(r'(?:property|name)\\s*=\\s*["\\']([^"\\']+)["\\']', tag, re.IGNORECASE)
+            value = re.search(r'content\\s*=\\s*["\\']([^"\\']+)["\\']', tag, re.IGNORECASE)
+            if name and value:
+                metadata[name.group(1).casefold()] = html.unescape(value.group(1))
+        page_title = metadata.get("og:title", "")
+        image_url = metadata.get("og:image", "")
+        if "mafia ii definitive edition" not in gog_normalize_title(page_title):
+            return []
+        parsed = urllib.parse.urlsplit(image_url)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+            return []
+        return [{"id": "gog-mafia-ii-definitive-edition-page",
+                 "title": "Mafia II: Definitive Edition",
+                 "download_url": image_url}]
+    except Exception as exc:
+        if error_details is not None:
+            error_details.append(f"GOG Mafia II product page failed: {type(exc).__name__}: {exc}")
+        return []
+
+
 def gog_fetch_and_stage(item, error_details=None):
     """GOG candidate downloads enter the existing approval queue, never the live cache."""
     title = str(item.get("title", "") or "").strip()
@@ -2550,6 +2583,8 @@ def gog_fetch_and_stage(item, error_details=None):
         if error_details is not None:
             error_details.append(f"GOG catalogue request failed: {type(exc).__name__}: {exc}")
         return "API_ERROR", 0, 0
+    if not matches:
+        matches = gog_verified_mafia_ii_page_match(item, error_details)
     if not matches:
         return "EMPTY", 0, 0
     records = provider_build_records("GOG", item, matches, error_details)
