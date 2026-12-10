@@ -2323,7 +2323,7 @@ def provider_candidate_path(provider, record):
         return None
 
 
-def provider_merge_review_records(provider, incoming_records):
+def provider_merge_review_records(provider, incoming_records, item=None):
     config = artwork_provider_config(provider)
     if not config:
         return False
@@ -2346,6 +2346,11 @@ def provider_merge_review_records(provider, incoming_records):
             for field in ART_PROVIDER_FIELDS:
                 if field not in ("SelectionStatus", "ReviewReason") and row.get(field):
                     old[field] = row[field]
+            # Explicit re-fetch after rejecting the displayed cover can
+            # reopen a different image for review, never auto-approve it.
+            if item is not None and manual_artwork_is_rejected(item):
+                old["SelectionStatus"] = "PENDING"
+                old["ReviewReason"] = ""
         else:
             positions[key] = len(merged)
             merged.append(row)
@@ -2548,7 +2553,7 @@ def gog_fetch_and_stage(item, error_details=None):
     if not matches:
         return "EMPTY", 0, 0
     records = provider_build_records("GOG", item, matches, error_details)
-    if records and not provider_merge_review_records("GOG", records):
+    if records and not provider_merge_review_records("GOG", records, item=item):
         return "MANIFEST_ERROR", len(matches), 0
     return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
 
@@ -2749,6 +2754,15 @@ def provider_build_records(provider, item, matches, error_details=None):
         if not tgdb_valid_image(destination):
             note(f"{provider} candidate file failed image validation: {destination.name}")
             continue
+
+        # A rejected image must never be presented again as a new proposal.
+        rejected = manual_artwork_record(item)
+        if isinstance(rejected, dict) and rejected.get("status") == "REJECTED":
+            fingerprint = str(rejected.get("rejected_sha256", "")).strip()
+            if fingerprint:
+                digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+                if digest == fingerprint:
+                    continue
 
         try:
             relative_image = destination.resolve().relative_to(
@@ -5745,13 +5759,6 @@ class PortableStorefrontHub(ctk.CTk):
                     )
                     continue
                 rejected_artwork = manual_artwork_is_rejected(item)
-                if rejected_artwork:
-                    # Rejection is a final display choice, not a request for
-                    # automatic replacement or a new review candidate.
-                    game_artwork_inventory_update(
-                        GAME_ARTWORK_INVENTORY_FILE, item["id"], "REJECTED"
-                    )
-                    continue
                 if provider == "GOG":
                     state, existing_provider, existing_record = pc_artwork_existing(item)
                     if state == "ERROR":
