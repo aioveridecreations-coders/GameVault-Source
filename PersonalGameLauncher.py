@@ -1927,11 +1927,9 @@ def tgdb_set_review_decision(candidate: dict, decision: str, reason: str = "") -
 
 
 def copy_artwork_to_cache(source_path: Path, dest_path: Path) -> bool:
-    """Copy validated artwork only when no approved cache image already exists."""
+    """Atomically replace cached artwork with the explicitly approved candidate."""
     temp_path = None
     try:
-        if tgdb_valid_image(dest_path):
-            return True
         if not tgdb_valid_image(source_path):
             return False
         dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -5893,7 +5891,7 @@ class PortableStorefrontHub(ctk.CTk):
                     item_errors = []
                     status, found, saved, failed = tgdb_search_and_stage(item, item_errors)
                 else:
-                    approved_record = None if rejected_artwork else provider_approved_record(provider, item)
+                    approved_record = None if (rejected_artwork or manual_artwork_is_reset(item)) else provider_approved_record(provider, item)
                     if approved_record is not None:
                         cache_image = HDD_ART / f"{item['id']}.jpg"
                         approved_image = provider_candidate_path(provider, approved_record)
@@ -5905,7 +5903,7 @@ class PortableStorefrontHub(ctk.CTk):
                         game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "APPROVED")
                         continue
                     review_ok, review_rows = provider_read_review_records(provider)
-                    if not rejected_artwork and review_ok and any(
+                    if not rejected_artwork and not manual_artwork_is_reset(item) and review_ok and any(
                         str(row.get("GameVaultItemID", "")).strip() == item["id"]
                         and str(row.get("SelectionStatus", "")).strip().upper() in ("", "PENDING")
                         and provider_candidate_path(provider, row) is not None
