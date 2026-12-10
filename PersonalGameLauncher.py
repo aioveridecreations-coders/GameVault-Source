@@ -2864,6 +2864,58 @@ def provider_approved_record(provider, item):
     return matches[0] if len(matches) == 1 else None
 
 
+def unused_artwork_cleanup_plan():
+    """Find unreferenced or rejected provider candidate images; never touch live artwork."""
+    sources = (
+        (TMDB_CANDIDATE_DIR, TMDB_REVIEW_MANIFEST_FILE, "LocalImage"),
+        (TGDB_CANDIDATE_DIR, TGDB_REVIEW_MANIFEST_FILE, "CandidateImage"),
+        (LIBRETRO_CANDIDATE_DIR, LIBRETRO_REVIEW_MANIFEST_FILE, "CandidateImage"),
+        (X360DB_CANDIDATE_DIR, X360DB_REVIEW_MANIFEST_FILE, "CandidateImage"),
+        (GOG_CANDIDATE_DIR, GOG_REVIEW_MANIFEST_FILE, "CandidateImage"),
+    )
+    protected, roots = set(), []
+    for root, manifest, field in sources:
+        root = root.resolve()
+        roots.append(root)
+        if not manifest.is_file():
+            continue
+        try:
+            with manifest.open("r", encoding="utf-8-sig", newline="") as stream:
+                reader = csv.DictReader(stream)
+                if not reader.fieldnames or field not in reader.fieldnames or "SelectionStatus" not in reader.fieldnames:
+                    raise ValueError("Missing required manifest fields")
+                rows = list(reader)
+        except Exception as exc:
+            raise RuntimeError(f"Cannot safely read artwork manifest {manifest}: {exc}") from exc
+        for row in rows:
+            if str(row.get("SelectionStatus", "")).strip().upper() in ("REJECTED", "DISCARDED"):
+                continue
+            relative = str(row.get(field, "") or "").strip()
+            if not relative:
+                continue
+            if Path(relative).is_absolute():
+                raise RuntimeError(f"Unsafe path in {manifest}")
+            path = (root / relative).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError as exc:
+                raise RuntimeError(f"Unsafe path in {manifest}") from exc
+            protected.add(path)
+    unused = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".img"):
+                continue
+            resolved = path.resolve()
+            if resolved not in protected:
+                unused.append(resolved)
+    return sorted(set(unused), key=str)
+
+
 def pc_artwork_same_title(item, row):
     """Share PC artwork decisions across providers and GOG play/install entries."""
     if str(item.get("category", "")).casefold() not in ("amazon", "gog", "pc mod"):
@@ -4935,6 +4987,43 @@ class PortableStorefrontHub(ctk.CTk):
                 f"{detail}\\n\\nCheck the backup folder before retrying.",
             )
 
+    def _cleanup_unused_artwork(self):
+        if self.art_job_active:
+            messagebox.showwarning("Artwork fetch running", "Wait until artwork fetching finishes.")
+            return
+        try:
+            paths = unused_artwork_cleanup_plan()
+            total = sum(path.stat().st_size for path in paths)
+        except Exception as exc:
+            messagebox.showerror("Artwork cleanup unavailable", str(exc))
+            return
+        if not paths:
+            messagebox.showinfo("Unused artwork", "No safely removable candidate images found.")
+            return
+        if not messagebox.askyesno(
+            "Clean Up Unused Artwork",
+            f"Delete {len(paths)} unused/rejected candidate image(s) "
+            f"({total / 1048576:.2f} MB)?\\n\\n"
+            "Approved, pending, manual, cached and restoration artwork stays untouched. "
+            "Review history is retained.\\n\\nContinue?",
+            icon="warning",
+        ):
+            return
+        removed, freed = 0, 0
+        for path in paths:
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                removed += 1
+                freed += size
+            except OSError:
+                pass
+        messagebox.showinfo(
+            "Artwork cleanup complete",
+            f"Removed {removed} candidate image(s); freed {freed / 1048576:.2f} MB.",
+        )
+        self.refresh_review_artwork()
+
     def refresh_review_artwork(self):
         """Read-only combined review queue for TheGamesDB and TMDB candidates."""
         for child in self.review_frame.winfo_children():
@@ -4984,6 +5073,14 @@ class PortableStorefrontHub(ctk.CTk):
             command=self._recover_tgdb_candidate_queue,
         )
         self.review_recover_button.pack(side="right", padx=(0, 8))
+
+        ctk.CTkButton(
+            self.review_frame,
+            text="Clean Up Unused Artwork",
+            width=235, height=32,
+            fg_color="#34506b", hover_color="#426783",
+            command=self._cleanup_unused_artwork,
+        ).pack(anchor="w", padx=12, pady=(0, 8))
 
         tmdb_ok, tmdb_rows = tmdb_read_csv_records(TMDB_REVIEW_MANIFEST_FILE)
         tgdb_ok, tgdb_rows = tgdb_read_review_records()
