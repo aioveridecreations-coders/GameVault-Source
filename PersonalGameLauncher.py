@@ -2459,12 +2459,36 @@ def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
     return payload
 
 
+GOG_VERIFIED_TITLE_ALIASES = {
+    # Confirmed against GOG's catalogue: product 1213504814.
+    "middle earth shadow of mordor": {
+        "id": "1213504814",
+        "titles": ("Middle-earth: Shadow of Mordor Game of the Year Edition",),
+    },
+}
+
+GOG_VERIFIED_PRODUCT_IDS = {
+    # GOG DB lists this as the Windows game product; not the package 1891344864.
+    "the outer worlds spacer s choice edition": "1986509485",
+}
+
+
+def gog_search_queries(title):
+    """Use short, punctuation-safe searches only for verified problem titles."""
+    normalized = artwork_provider_normalize_title(title)
+    if normalized == "the outer worlds spacer s choice edition":
+        return [title, "The Outer Worlds"]
+    return [title]
+
+
 def gog_catalog_matches(item, products):
     """Only exact Windows games; unverified edition aliases never match."""
     wanted = artwork_provider_normalize_title(item.get("title", ""))
     if not wanted or not isinstance(products, list):
         return []
     matches = []
+    verified_alias = GOG_VERIFIED_TITLE_ALIASES.get(wanted)
+    verified_id = GOG_VERIFIED_PRODUCT_IDS.get(wanted)
     for product in products:
         if not isinstance(product, dict) or product.get("productType") != "game":
             continue
@@ -2472,13 +2496,18 @@ def gog_catalog_matches(item, products):
         if not isinstance(systems, list) or "windows" not in [str(v).casefold() for v in systems]:
             continue
         title = str(product.get("title", "")).strip()
-        if artwork_provider_normalize_title(title) != wanted:
+        game_id = str(product.get("id", "") or "").strip()
+        normalized_title = artwork_provider_normalize_title(title)
+        exact = normalized_title == wanted
+        aliased = (verified_alias is not None and game_id == verified_alias["id"]
+                   and normalized_title in {artwork_provider_normalize_title(t) for t in verified_alias["titles"]})
+        verified = verified_id is not None and game_id == verified_id and normalized_title == wanted
+        if not (exact or aliased or verified):
             continue
         url = str(product.get("coverVertical", "") or "").strip()
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
             continue
-        game_id = str(product.get("id", "") or "").strip()
         if game_id:
             matches.append({"id": game_id, "title": title, "download_url": url})
     return matches[:1]
@@ -2490,21 +2519,25 @@ def gog_fetch_and_stage(item, error_details=None):
     if not title:
         return "EMPTY", 0, 0
     try:
-        params = urllib.parse.urlencode({"query": title, "limit": 50})
-        request = urllib.request.Request(
-            GOG_CATALOG_URL + "?" + params,
-            headers={"User-Agent": "Mozilla/5.0 GameVault/2.1", "Accept": "application/json"},
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        products = payload.get("products", []) if isinstance(payload, dict) else []
-        if not isinstance(products, list):
-            raise ValueError("Invalid GOG products response")
+        matches = []
+        for query in gog_search_queries(title):
+            params = urllib.parse.urlencode({"query": query, "limit": 50})
+            request = urllib.request.Request(
+                GOG_CATALOG_URL + "?" + params,
+                headers={"User-Agent": "Mozilla/5.0 GameVault/2.1", "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            products = payload.get("products", []) if isinstance(payload, dict) else []
+            if not isinstance(products, list):
+                raise ValueError("Invalid GOG products response")
+            matches = gog_catalog_matches(item, products)
+            if matches:
+                break
     except Exception as exc:
         if error_details is not None:
             error_details.append(f"GOG catalogue request failed: {type(exc).__name__}: {exc}")
         return "API_ERROR", 0, 0
-    matches = gog_catalog_matches(item, products)
     if not matches:
         return "EMPTY", 0, 0
     records = provider_build_records("GOG", item, matches, error_details)
