@@ -10,6 +10,9 @@ MODULE = ast.Module(body=[FUNCTION], type_ignores=[])
 NAMESPACE = {"artwork_provider_normalize_title": lambda x: " ".join("".join(c if c.isalnum() else " " for c in str(x).casefold()).split())}
 import urllib.parse
 NAMESPACE["urllib"] = urllib
+NAMESPACE["GOG_VERIFIED_TITLE_ALIASES"] = {"middle earth shadow of mordor": {"id": "1213504814", "titles": ("Middle-earth: Shadow of Mordor Game of the Year Edition",)}}
+NAMESPACE["GOG_VERIFIED_PRODUCT_IDS"] = {"the outer worlds spacer s choice edition": "1986509485"}
+NAMESPACE["gog_normalize_title"] = lambda x: NAMESPACE["artwork_provider_normalize_title"](str(x).replace("™", "").replace("®", ""))
 exec(compile(ast.fix_missing_locations(MODULE), str(SOURCE), "exec"), NAMESPACE)
 match = NAMESPACE["gog_catalog_matches"]
 
@@ -20,6 +23,22 @@ class GOGArtworkTests(unittest.TestCase):
              "operatingSystems": ["windows"], "coverVertical": "https://images.gog-statics.com/a.jpg"}
         p.update(overrides)
         return p
+
+    def test_verified_shadow_of_mordor_goty_alias(self):
+        item = {"title": "Middle-earth Shadow of Mordor"}
+        product = self.product(id="1213504814", title="Middle-earth™: Shadow of Mordor™ Game of the Year Edition")
+        self.assertEqual(len(match(item, [product])), 1)
+        self.assertFalse(match(item, [self.product(id="999", title=product["title"])]))
+
+    def test_outer_worlds_exact_edition_product(self):
+        item = {"title": "The Outer Worlds Spacer's Choice Edition"}
+        product = self.product(id="1986509485", title="The Outer Worlds: Spacer’s Choice Edition")
+        self.assertEqual(len(match(item, [product])), 1)
+        self.assertFalse(match(item, [self.product(id="1242541569", title="The Outer Worlds")]))
+
+    def test_outer_worlds_short_search_is_scoped(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('return [title, "The Outer Worlds"]', source)
 
     def test_exact_windows_game(self):
         self.assertEqual(len(match({"title": "Dishonored 2"}, [self.product()])), 1)
