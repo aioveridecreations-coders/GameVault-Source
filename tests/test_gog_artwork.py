@@ -70,7 +70,7 @@ class GOGArtworkTests(unittest.TestCase):
 
     def test_reset_artwork_action_and_refetch_state(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('label="Reset Artwork / Fix Display"', source)
+        self.assertIn('label="Remove Artwork"', source)
         self.assertIn('def manual_artwork_reset_display(item: dict)', source)
         self.assertIn('manual_artwork_is_reset(item)', source)
         self.assertIn('old["SelectionStatus"] = "PENDING"', source)
@@ -85,6 +85,11 @@ class GOGArtworkTests(unittest.TestCase):
         self.assertIn('https://www.gog.com/en/game/mafia_ii_definitive_edition', source)
         self.assertIn('gog_verified_mafia_ii_page_match(item, error_details)', source)
         self.assertIn('if "mafia ii definitive edition" not in gog_normalize_title(page_title):', source)
+
+    def test_libretro_retry_reopens_existing_candidate(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('provider_merge_review_records("Libretro", records, item=item)', source)
+        self.assertIn('if not manual_artwork_reset_display(item):', source)
 
     def test_review_cleanup_button_shares_right_aligned_actions_row(self):
         source = SOURCE.read_text(encoding="utf-8")
