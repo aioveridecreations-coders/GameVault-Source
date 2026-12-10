@@ -2868,7 +2868,7 @@ def libretro_fetch_and_stage(item, error_details=None):
             if fallback_records:
                 records = fallback_records
                 break
-    if records and not provider_merge_review_records("Libretro", records):
+    if records and not provider_merge_review_records("Libretro", records, item=item):
         return "MANIFEST_ERROR", len(matches), 0
     if not records and error_details is not None and not error_details:
         error_details.append("Libretro matched directory entries but could not stage a valid image.")
@@ -2886,7 +2886,7 @@ def x360db_fetch_and_stage(item, error_details=None):
         if not matches:
             return "EMPTY", 0, 0
         records = provider_build_records("x360db", item, matches, error_details)
-        if records and not provider_merge_review_records("x360db", records):
+        if records and not provider_merge_review_records("x360db", records, item=item):
             return "MANIFEST_ERROR", len(matches), 0
         return ("CANDIDATES" if records else "DOWNLOAD_ERROR"), len(matches), len(records)
     except Exception as exc:
@@ -6660,11 +6660,7 @@ class PortableStorefrontHub(ctk.CTk):
                     command=lambda selected=dict(item): self._change_item_artwork(selected),
                 )
                 menu.add_command(
-                    label="Mark Current Artwork Incorrect",
-                    command=lambda selected=dict(item): self._mark_item_artwork_incorrect(selected),
-                )
-                menu.add_command(
-                    label="Reset Artwork / Fix Display",
+                    label="Remove Artwork",
                     command=lambda selected=dict(item): self._reset_item_artwork_display(selected),
                 )
                 menu.add_command(
@@ -6727,7 +6723,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.photo_cache.clear()
         self.schedule_redraw()
         self.set_status(
-            f"Artwork reset for '{item.get('title', 'item')}'. "
+            f"Artwork removed for '{item.get('title', 'item')}'. "
             "Run Fetch Cover Art to find and review the artwork again."
         )
 
@@ -6749,10 +6745,10 @@ class PortableStorefrontHub(ctk.CTk):
                 "Wait for the current artwork fetch to finish before retrying one item.",
             )
             return
-        if not manual_artwork_reject(item):
+        if not manual_artwork_reset_display(item):
             messagebox.showerror(
                 "Retry Not Started",
-                "GameVault could not mark the current artwork as rejected.",
+                "GameVault could not mark the artwork for a fresh review.",
             )
             return
         if item.get("kind") == "game":
