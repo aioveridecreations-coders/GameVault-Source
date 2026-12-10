@@ -2033,7 +2033,8 @@ def game_artwork_inventory_records(targets, roots, approved_ids=None):
             continue
         artwork_identity = f"{provider}|{category.casefold()}|{artwork_provider_normalize_title(title)}"
         approval_identity = f"{provider}|{category.casefold()}|{artwork_provider_normalize_title(title)}"
-        is_approved = item_id in approved_ids or approval_identity in approved_ids
+        is_approved = (item_id in approved_ids or approval_identity in approved_ids
+                       or (provider == "GOG" and f"TheGamesDB|{category.casefold()}|{artwork_provider_normalize_title(title)}" in approved_ids))
         launch_action = str(item.get("launch_action", "") or "").upper()
         if launch_action not in ("PLAY", "INSTALL"):
             launch_action = "INSTALL" if source == "GOG Offline Installer" else "PLAY"
@@ -5462,11 +5463,11 @@ class PortableStorefrontHub(ctk.CTk):
                         approved_id = str(approval.get("GameVaultItemID", "")).strip()
                         if approved_id:
                             approved_ids.add(approved_id)
-                        if approval_path == TGDB_APPROVAL_FILE:
+                        if approval_path in (TGDB_APPROVAL_FILE, GOG_APPROVAL_FILE):
                             approved_title = artwork_provider_normalize_title(approval.get("GameVaultTitle", ""))
                             approved_platform = str(approval.get("GameVaultCategory", "")).strip().casefold()
                             if approved_title and approved_platform:
-                                approved_ids.add(f"TheGamesDB|{approved_platform}|{approved_title}")
+                                approved_ids.add(f"{'GOG' if approval_path == GOG_APPROVAL_FILE else 'TheGamesDB'}|{approved_platform}|{approved_title}")
                 except Exception:
                     continue
 
