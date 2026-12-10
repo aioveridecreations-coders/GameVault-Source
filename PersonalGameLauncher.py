@@ -2756,7 +2756,8 @@ def provider_build_records(provider, item, matches, error_details=None):
             continue
 
         # A rejected image must never be presented again as a new proposal.
-        rejected = manual_artwork_record(item)
+        record_lookup = globals().get("manual_artwork_record")
+        rejected = record_lookup(item) if callable(record_lookup) else None
         if isinstance(rejected, dict) and rejected.get("status") == "REJECTED":
             fingerprint = str(rejected.get("rejected_sha256", "")).strip()
             if fingerprint:
