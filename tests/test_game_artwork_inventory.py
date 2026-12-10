@@ -249,7 +249,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
             "libretro_boxart_index": lambda repo: entries,
             "libretro_candidate_matches": lambda item, rows: [rows[0]],
             "provider_build_records": stage,
-            "provider_merge_review_records": lambda provider, rows: True,
+            "provider_merge_review_records": lambda provider, rows, item=None: True,
             "libretro_base_title": lambda title: re.sub(r"\s*\([^)]*\)", "", title).strip().casefold(),
             "Path": Path,
         }
@@ -276,7 +276,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
             "libretro_boxart_index": lambda repo: [entry],
             "libretro_candidate_matches": lambda item, rows: [rows[0]],
             "provider_build_records": stage,
-            "provider_merge_review_records": lambda provider, rows: True,
+            "provider_merge_review_records": lambda provider, rows, item=None: True,
             "libretro_base_title": lambda title: title.casefold(),
             "Path": Path,
         }
@@ -355,7 +355,7 @@ class ArtworkProviderFailureTests(unittest.TestCase):
                 namespace["seen"].extend(entries) or []
             ),
             "provider_build_records": lambda *args: [],
-            "provider_merge_review_records": lambda *args: True,
+            "provider_merge_review_records": lambda *args, **kwargs: True,
             "seen": [],
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
