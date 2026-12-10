@@ -40,6 +40,31 @@ class GOGArtworkTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('return [title, "The Outer Worlds"]', source)
 
+    def test_mafia_catalogue_rejects_wrong_sequel(self):
+        self.assertEqual(
+            [row["id"] for row in match(
+                {"title": "Mafia Definitive Edition"},
+                [self.product(id="1993581340", title="Mafia: Definitive Edition"),
+                 self.product(id="1578751750", title="Mafia III: Definitive Edition")])],
+            ["1993581340"],
+        )
+        self.assertFalse(match(
+            {"title": "Mafia II Definitive Edition"},
+            [self.product(id="1578751750", title="Mafia III: Definitive Edition")],
+        ))
+
+    def test_mafia_ii_broader_queries_keep_exact_matching(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('return [title, "Mafia II", "Mafia"]', source)
+
+    def test_rejected_pending_pc_artwork_is_not_skipped(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('state == "PENDING" and not rejected_artwork', source)
+
+    def test_game_posters_use_aspect_ratio_containment(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('fitted.thumbnail((width, height), Image.Resampling.LANCZOS)', source)
+
     def test_exact_windows_game(self):
         self.assertEqual(len(match({"title": "Dishonored 2"}, [self.product()])), 1)
 
