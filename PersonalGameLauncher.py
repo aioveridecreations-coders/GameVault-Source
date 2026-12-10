@@ -1631,6 +1631,7 @@ TGDB_QUOTA_EXHAUSTED_THIS_SESSION = False
 
 def tgdb_search_and_stage(item: dict, error_details=None):
     """Search TheGamesDB only; download front-boxart candidates into the review area."""
+    global TGDB_LAST_REQUEST_AT, TGDB_QUOTA_EXHAUSTED_THIS_SESSION
     def note(message):
         if error_details is not None:
             error_details.append(str(message)[:300])
@@ -1672,7 +1673,6 @@ def tgdb_search_and_stage(item: dict, error_details=None):
         )
         # TheGamesDB can throttle bursts. Space requests and retry temporary
         # 429/503 responses with bounded backoff; never retry bad input or auth errors.
-        global TGDB_LAST_REQUEST_AT, TGDB_QUOTA_EXHAUSTED_THIS_SESSION
         for attempt in range(3):
             elapsed = time.monotonic() - TGDB_LAST_REQUEST_AT
             if elapsed < TGDB_MIN_REQUEST_INTERVAL:
