@@ -6962,7 +6962,7 @@ class PortableStorefrontHub(ctk.CTk):
                 self.canvas.create_text(px + poster_w // 2, by + bh // 2, text="Select Game EXE", fill="#ffffff", font=("Segoe UI", 9, "bold"))
                 self.hitboxes.append((px, by, px + poster_w, by + bh, "select_gog_exe", item))
             elif mode in {"emu_hdd", "direct_hdd"}:
-                btn_color = "#16a34a" if mode == "direct_hdd" else "#0284c7"
+                btn_color = "#16a34a"
                 self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill=btn_color, outline="")
                 self.canvas.create_text(px + poster_w // 2, by + bh // 2, text="▶ Launch", fill="#ffffff", font=("Segoe UI", 9, "bold"))
                 self.hitboxes.append((px, by, px + poster_w, by + bh, "primary", item))
