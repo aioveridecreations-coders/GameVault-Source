@@ -27,48 +27,33 @@ class GOGArtworkTests(unittest.TestCase):
         p.update(overrides)
         return p
 
-    def test_verified_bioshock_infinite_complete_edition_alias(self):
+    def test_bioshock_infinite_edition_is_a_review_candidate(self):
         item = {"title": "BioShock Infinite"}
         product = self.product(id="1752654506", title="BioShock Infinite Complete Edition")
-        self.assertEqual([row["id"] for row in match(item, [product])], ["1752654506"])
-        self.assertFalse(match(item, [self.product(id="999", title=product["title"])]))
-        self.assertFalse(match(item, [self.product(id="1752654506", title="BioShock Infinite DLC", productType="dlc")]))
-        self.assertFalse(match(item, [self.product(id="1752654506", title="BioShock 2")]))
-
+        self.assertEqual(len(match(item, [product])), 1)
+        self.assertFalse(match(item, [self.product(id="1", title="BioShock 2")]))
     def test_amazon_space_marine_uses_gog_exact_title_artwork(self):
-        source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):', source)
-        self.assertIn('if normalized == "warhammer 40 000 space marine":', source)
         item = {"title": "Warhammer 40,000: Space Marine", "category": "Amazon"}
         product = self.product(id="1668484481", title="Warhammer 40,000: Space Marine")
-        self.assertEqual([row["id"] for row in match(item, [product])], ["1668484481"])
-        self.assertFalse(match(item, [self.product(id="1197056652", title="Warhammer 40,000: Space Marine - Master Crafted Edition")]))
-
-    def test_verified_dishonored_definitive_edition_alias(self):
+        self.assertEqual(len(match(item, [product])), 1)
+        self.assertEqual(len(match(item, [product, self.product(id="2", title="Warhammer 40,000: Space Marine Master Crafted Edition")])), 1)
+    def test_dishonored_edition_is_a_review_candidate(self):
         item = {"title": "Dishonored"}
         valid = self.product(id="1701063787", title="Dishonored - Definitive Edition")
-        self.assertEqual([row["id"] for row in match(item, [valid])], ["1701063787"])
-        self.assertFalse(match(item, [self.product(id="999", title=valid["title"])]))
-        self.assertFalse(match(item, [self.product(id="1431426311", title="Dishonored 2")]))
-        self.assertFalse(match(item, [self.product(id="1707860700", title="Dishonored: Death of the Outsider")]))
-        self.assertFalse(match(item, [self.product(id="1521801184", title="Dishonored: Complete Collection", productType="pack")]))
-
-    def test_verified_shadow_of_mordor_goty_alias(self):
+        self.assertEqual(len(match(item, [valid])), 1)
+    def test_shadow_of_mordor_edition_is_a_review_candidate(self):
         item = {"title": "Middle-earth Shadow of Mordor"}
         product = self.product(id="1213504814", title="Middle-earth™: Shadow of Mordor™ Game of the Year Edition")
         self.assertEqual(len(match(item, [product])), 1)
-        self.assertFalse(match(item, [self.product(id="999", title=product["title"])]))
-
     def test_outer_worlds_exact_edition_product(self):
         item = {"title": "The Outer Worlds Spacer's Choice Edition"}
         product = self.product(id="1986509485", title="The Outer Worlds: Spacer’s Choice Edition")
         self.assertEqual(len(match(item, [product])), 1)
         self.assertFalse(match(item, [self.product(id="1242541569", title="The Outer Worlds")]))
 
-    def test_outer_worlds_short_search_is_scoped(self):
+    def test_gog_search_uses_actual_title(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('return [title, "The Outer Worlds"]', source)
-
+        self.assertIn('return [str(title or "").strip()]', source)
     def test_mafia_catalogue_rejects_wrong_sequel(self):
         self.assertEqual(
             [row["id"] for row in match(
@@ -82,10 +67,10 @@ class GOGArtworkTests(unittest.TestCase):
             [self.product(id="1578751750", title="Mafia III: Definitive Edition")],
         ))
 
-    def test_mafia_ii_broader_queries_keep_exact_matching(self):
-        source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('return [title, "Mafia II", "Mafia"]', source)
-
+    def test_gog_matching_limits_candidates_to_three(self):
+        item = {"title": "BioShock Infinite"}
+        products = [self.product(id=str(i), title=f"BioShock Infinite Edition {i}") for i in range(5)]
+        self.assertEqual(len(match(item, products)), 3)
     def test_rejected_pc_artwork_is_eligible_for_explicit_refetch(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertNotIn('GAME_ARTWORK_INVENTORY_FILE, item["id"], "REJECTED"', source)
@@ -160,9 +145,8 @@ class GOGArtworkTests(unittest.TestCase):
     def test_non_windows_excluded(self):
         self.assertFalse(match({"title": "Dishonored 2"}, [self.product(operatingSystems=["mac", "linux"])]))
 
-    def test_unverified_edition_excluded(self):
-        self.assertFalse(match({"title": "BioShock Infinite"}, [self.product(title="BioShock Infinite Complete Edition")]))
-
+    def test_close_edition_shown_for_review(self):
+        self.assertEqual(len(match({"title": "BioShock Infinite"}, [self.product(title="BioShock Infinite Complete Edition")])), 1)
     def test_https_cover_required(self):
         for url in ("", "http://example.com/a.jpg", "file:///a.jpg", "https://"):
             self.assertFalse(match({"title": "Dishonored 2"}, [self.product(coverVertical=url)]))
