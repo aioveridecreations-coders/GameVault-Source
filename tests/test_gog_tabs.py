@@ -48,6 +48,28 @@ class GOGTabsTests(unittest.TestCase):
         self.assertNotIn("self.save_app_state()", launcher)
         self.assertNotIn("restore_saves_to_host", launcher)
 
+    def test_new_portable_folders_are_not_whitelisted(self):
+        source = method_source("build_full_catalog")
+        self.assertNotIn('if title not in PORTABLE_GAME_EXES["GOG"]:', source)
+        self.assertIn('gid = f"gog-portable-', source)
+
+    def test_executable_selection_and_correction_are_available(self):
+        self.assertIn("def detect_gog_executable(", TEXT)
+        self.assertIn("def gog_game_executable(", TEXT)
+        self.assertIn('"Select Game EXE"', TEXT)
+        self.assertIn('"Change Game EXE..."', TEXT)
+        selection = method_source("select_gog_executable")
+        self.assertIn("filedialog.askopenfilename(", selection)
+        self.assertIn("relative_to(folder.resolve())", selection)
+        self.assertIn('previous["executable"] = str(relative)', selection)
+        self.assertIn("self.save_app_state()", selection)
+
+    def test_gog_launch_prioritizes_selected_exe(self):
+        source = method_source("_launch_and_watch_worker")
+        self.assertIn("gog_game_executable(game, self.app_state)", source)
+        self.assertIn("exe_path.relative_to(play_dir.resolve())", source)
+        self.assertIn("self.select_gog_executable(game)", source)
+
     def test_installer_and_portable_entries_have_separate_ids(self):
         source = method_source("build_full_catalog")
         self.assertIn('gid = f"gog-install-', source)
