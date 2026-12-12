@@ -7029,7 +7029,7 @@ class PortableStorefrontHub(ctk.CTk):
                     if not current:
                         current = str(item.get("installer_path") or item.get("rom_path") or item.get("custom_exe") or "(automatic)")
                     menu.add_command(label=f"{kind}: {current}", state="disabled")
-                    menu.add_command(label=f"Change {kind}...", command=lambda selected=dict(item): self.select_launch_file(selected))
+                    menu.add_command(label="Change Game EXE..." if kind == "Game EXE" else f"Change {kind}...", command=lambda selected=dict(item): self.select_launch_file(selected))
                     menu.add_command(label="Reset Launch Path", command=lambda selected=dict(item): self.reset_launch_path(selected))
                     menu.add_separator()
                 menu.add_command(
