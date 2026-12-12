@@ -1,0 +1,47 @@
+"""Static regression tests for the GOG Play/Install tab separation."""
+import ast
+from pathlib import Path
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1] / "PersonalGameLauncher.py"
+TEXT = SOURCE.read_text(encoding="utf-8")
+TREE = ast.parse(TEXT)
+CLASS = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == "PortableStorefrontHub")
+METHODS = {n.name: n for n in CLASS.body if isinstance(n, ast.FunctionDef)}
+
+
+def method_source(name):
+    return ast.get_source_segment(TEXT, METHODS[name])
+
+
+class GOGTabsTests(unittest.TestCase):
+    def test_play_and_install_controls_exist(self):
+        self.assertIn('("▶ Play", "play")', TEXT)
+        self.assertIn('("⬇ Install", "install")', TEXT)
+        self.assertIn('self.gog_view = "play"', TEXT)
+
+    def test_tab_filter_is_mode_specific(self):
+        source = method_source("apply_filter_and_draw")
+        self.assertIn('if self.active_filter == "GOG":', source)
+        self.assertIn('"direct_hdd" if self.gog_view == "play" else "install_host"', source)
+
+    def test_counts_come_from_catalog(self):
+        source = method_source("_update_gog_controls")
+        self.assertIn("for item in self.catalog", source)
+        self.assertIn('item.get("mode") == "direct_hdd"', source)
+        self.assertIn('item.get("mode") == "install_host"', source)
+
+    def test_tab_selection_preserved_when_switching_sections(self):
+        source = method_source("set_filter")
+        self.assertIn('if key == "GOG":', source)
+        self.assertIn("self.gog_nav_frame.pack(", source)
+        self.assertNotIn('self.gog_view = "play"', source)
+
+    def test_installer_and_portable_entries_have_separate_ids(self):
+        source = method_source("build_full_catalog")
+        self.assertIn('gid = f"gog-install-', source)
+        self.assertIn('gid = f"gog-portable-', source)
+
+
+if __name__ == "__main__":
+    unittest.main()
