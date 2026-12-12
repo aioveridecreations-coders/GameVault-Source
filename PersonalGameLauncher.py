@@ -6893,9 +6893,16 @@ class PortableStorefrontHub(ctk.CTk):
             self.canvas.create_text(fx + 16, by + bh // 2, text="📂", fill="#ffffff", font=("Segoe UI", 9))
             self.hitboxes.append((fx, by, px + poster_w, by + bh, "folder", item))
         else:
-            ready = self.is_ready_to_play(item)
+            ready = self.is_ready_to_play(item) if item.get("mode") != "install_host" else False
             mode = item["mode"]
-            if mode in {"emu_hdd", "direct_hdd"}:
+            if mode == "install_host":
+                self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill="#2563eb", outline="")
+                self.canvas.create_text(
+                    px + poster_w // 2, by + bh // 2, text="⬇ Run Installer",
+                    fill="#ffffff", font=("Segoe UI", 9, "bold")
+                )
+                self.hitboxes.append((px, by, px + poster_w, by + bh, "run_installer", item))
+            elif mode in {"emu_hdd", "direct_hdd"}:
                 btn_color = "#16a34a" if mode == "direct_hdd" else "#0284c7"
                 self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill=btn_color, outline="")
                 self.canvas.create_text(px + poster_w // 2, by + bh // 2, text="▶ Launch", fill="#ffffff", font=("Segoe UI", 9, "bold"))
@@ -7090,6 +7097,8 @@ class PortableStorefrontHub(ctk.CTk):
                     os.startfile(item["folder_path"])
                 elif action == "uninstall":
                     self.uninstall_gog(item)
+                elif action == "run_installer":
+                    self.start_install_gog(item)
                 elif action == "browse_group":
                     self.open_music_group(item)
                 elif action == "song":
@@ -7167,24 +7176,23 @@ class PortableStorefrontHub(ctk.CTk):
 
 
     def start_install_gog(self, game: dict):
-        threading.Thread(target=self._install_gog_worker, args=(game,), daemon=True).start()
-
-    def _install_gog_worker(self, game: dict):
-        target_dir = Path(game["play_dir"])
-        target_dir.parent.mkdir(parents=True, exist_ok=True)
-        self.set_status(f"Installing '{game['title']}' ({game['size_gb']} GB) onto {target_dir}...")
+        """Open the original interactive GOG setup; do not manage destination."""
+        if game.get("mode") != "install_host" or game.get("category") != "GOG":
+            messagebox.showerror("Installer Unavailable", "This is not a GOG offline installer.")
+            return
+        installer = Path(str(game.get("installer_path", "")))
+        folder = Path(str(game.get("folder_path", "")))
         try:
-            subprocess.run(
-                [game["installer_path"], "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={target_dir}"],
-                check=True,
-            )
-            self.restore_saves_to_host(game["title"])
-            self.app_state[game["id"]] = {"executable": guess_main_exe(target_dir)}
-            self.save_app_state()
-            self.set_status(f"Installed '{game['title']}' onto {target_dir}!")
-            self.after(0, self.schedule_redraw)
-        except Exception as e:
-            self.set_status(f"Install failed: {e}")
+            # Re-resolve from the currently detected portable library folder.
+            folder.resolve().relative_to((HDD_GAMES / "GOG Offline Installer").resolve())
+            installer.resolve().relative_to(folder.resolve())
+            if not installer.is_file() or not installer.name.lower().startswith("setup_") or installer.suffix.lower() != ".exe":
+                raise FileNotFoundError(f"GOG setup executable missing: {installer}")
+            subprocess.Popen([str(installer)], cwd=str(folder))
+            self.set_status(f"Opened GOG offline installer for '{game['title']}'. Choose destination in setup.")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Installer Launch Failed", str(exc))
+            self.set_status(f"Could not open installer for '{game['title']}': {exc}")
 
     def play_game(self, game: dict):
         if game["mode"] == "emu_hdd":
