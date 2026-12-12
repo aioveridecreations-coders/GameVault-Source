@@ -4545,6 +4545,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.music_view = "songs"
         self.selected_music_group = None
         self.emulation_system_filter = None
+        self.gog_view = "play"
         self.filtered_items = []
         self.active_filter = "ALL_GAMES"
         self.search_query = ""
@@ -4764,6 +4765,18 @@ class PortableStorefrontHub(ctk.CTk):
             button.pack(side="left", padx=(5, 1), pady=7)
             self.emulation_tab_buttons[system] = button
 
+        self.gog_nav_frame = ctk.CTkFrame(main_panel, fg_color="#18181c", corner_radius=8)
+        self.gog_tab_buttons = {}
+        for label, value in (("▶ Play", "play"), ("⬇ Install", "install")):
+            button = ctk.CTkButton(
+                self.gog_nav_frame, text=label, width=126, height=32,
+                fg_color="#14532d" if value == self.gog_view else "#27272a",
+                hover_color="#166534", text_color="#ffffff",
+                command=lambda selected=value: self.set_gog_view(selected),
+            )
+            button.pack(side="left", padx=(8, 2), pady=7)
+            self.gog_tab_buttons[value] = button
+
         self.music_nav_frame = ctk.CTkFrame(main_panel, fg_color="#18181c", corner_radius=8)
         self.music_tab_buttons = {}
         music_tabs = [
@@ -4910,6 +4923,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.slider_bar.pack_forget()
         self.music_nav_frame.pack_forget()
         self.emulation_nav_frame.pack_forget()
+        self.gog_nav_frame.pack_forget()
         self.canvas_wrap.pack_forget()
         self.review_frame.pack_forget()
         self.providers_frame.pack_forget()
@@ -4940,6 +4954,12 @@ class PortableStorefrontHub(ctk.CTk):
 
         # Restore the original content order: slider, music tabs, library canvas.
         self.slider_bar.pack(fill="x", padx=22, pady=(4, 8), before=self.footer)
+
+        if key == "GOG":
+            self._update_gog_controls()
+            self.gog_nav_frame.pack(
+                fill="x", padx=22, pady=(0, 8), before=self.footer
+            )
 
         if key == "EMU":
             self.emulation_system_filter = None
@@ -4983,6 +5003,28 @@ class PortableStorefrontHub(ctk.CTk):
         self.canvas.yview_moveto(0.0)
         self.apply_filter_and_draw()
 
+
+    def set_gog_view(self, view: str):
+        if view not in {"play", "install"}:
+            return
+        self.gog_view = view
+        self._update_gog_controls()
+        self.canvas.yview_moveto(0.0)
+        self.apply_filter_and_draw()
+
+    def _update_gog_controls(self):
+        counts = {
+            "play": sum(item.get("category") == "GOG" and item.get("mode") == "direct_hdd"
+                        for item in self.catalog),
+            "install": sum(item.get("category") == "GOG" and item.get("mode") == "install_host"
+                           for item in self.catalog),
+        }
+        for view, button in self.gog_tab_buttons.items():
+            button.configure(
+                text=f"{'▶ Play' if view == 'play' else '⬇ Install'} ({counts[view]})",
+                fg_color="#14532d" if view == self.gog_view else "#27272a",
+                hover_color="#166534" if view == self.gog_view else "#3f3f46",
+            )
 
     def set_emulation_system(self, system: str):
         if system not in EMULATOR_MAP:
@@ -6719,6 +6761,10 @@ class PortableStorefrontHub(ctk.CTk):
                         continue
                     if self.active_filter in {"GOG", "Amazon", "PC Mod"} and item["category"] != self.active_filter:
                         continue
+                    if self.active_filter == "GOG":
+                        expected_mode = "direct_hdd" if self.gog_view == "play" else "install_host"
+                        if item.get("mode") != expected_mode:
+                            continue
                 filtered.append(item)
 
         self.filtered_items = filtered
