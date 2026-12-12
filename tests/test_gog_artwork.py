@@ -27,6 +27,23 @@ class GOGArtworkTests(unittest.TestCase):
         p.update(overrides)
         return p
 
+    def test_verified_bioshock_infinite_complete_edition_alias(self):
+        item = {"title": "BioShock Infinite"}
+        product = self.product(id="1752654506", title="BioShock Infinite Complete Edition")
+        self.assertEqual([row["id"] for row in match(item, [product])], ["1752654506"])
+        self.assertFalse(match(item, [self.product(id="999", title=product["title"])]))
+        self.assertFalse(match(item, [self.product(id="1752654506", title="BioShock Infinite DLC", productType="dlc")]))
+        self.assertFalse(match(item, [self.product(id="1752654506", title="BioShock 2")]))
+
+    def test_amazon_space_marine_uses_gog_exact_title_artwork(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):', source)
+        self.assertIn('if normalized == "warhammer 40 000 space marine":', source)
+        item = {"title": "Warhammer 40,000: Space Marine", "category": "Amazon"}
+        product = self.product(id="1668484481", title="Warhammer 40,000: Space Marine")
+        self.assertEqual([row["id"] for row in match(item, [product])], ["1668484481"])
+        self.assertFalse(match(item, [self.product(id="1197056652", title="Warhammer 40,000: Space Marine - Master Crafted Edition")]))
+
     def test_verified_dishonored_definitive_edition_alias(self):
         item = {"title": "Dishonored"}
         valid = self.product(id="1701063787", title="Dishonored - Definitive Edition")
