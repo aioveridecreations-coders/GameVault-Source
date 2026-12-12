@@ -2544,6 +2544,8 @@ GOG_VERIFIED_PRODUCT_IDS = {
 def gog_search_queries(title):
     """Use short, punctuation-safe searches only for verified problem titles."""
     normalized = artwork_provider_normalize_title(title)
+    if normalized == "warhammer 40 000 space marine":
+        return [title, "Warhammer 40,000: Space Marine"]
     if normalized == "bioshock infinite":
         return [title, "BioShock Infinite Complete Edition"]
     if normalized == "mafia ii definitive edition":
