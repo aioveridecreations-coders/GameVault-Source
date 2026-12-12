@@ -2542,32 +2542,24 @@ GOG_VERIFIED_PRODUCT_IDS = {
 
 
 def gog_search_queries(title):
-    """Use short, punctuation-safe searches only for verified problem titles."""
-    normalized = artwork_provider_normalize_title(title)
-    if normalized == "warhammer 40 000 space marine":
-        return [title, "Warhammer 40,000: Space Marine"]
-    if normalized == "bioshock infinite":
-        return [title, "BioShock Infinite Complete Edition"]
-    if normalized == "mafia ii definitive edition":
-        return [title, "Mafia II", "Mafia"]
-    if normalized == "the outer worlds spacer s choice edition":
-        return [title, "The Outer Worlds"]
-    return [title]
+    """Search GOG using the actual library title; no per-game IDs or aliases."""
+    return [str(title or "").strip()]
 
 
 def gog_normalize_title(value):
-    """Trademark marks are decoration, not literal title words."""
+    """Ignore punctuation and trademark marks when comparing catalogue titles."""
     return artwork_provider_normalize_title(str(value or "").replace("™", "").replace("®", ""))
 
 
 def gog_catalog_matches(item, products):
-    """Only exact Windows games; unverified edition aliases never match."""
+    """One exact match, otherwise up to three closely related Windows games for review."""
+    import difflib
+
     wanted = gog_normalize_title(item.get("title", ""))
     if not wanted or not isinstance(products, list):
         return []
-    matches = []
-    verified_alias = GOG_VERIFIED_TITLE_ALIASES.get(wanted)
-    verified_id = GOG_VERIFIED_PRODUCT_IDS.get(wanted)
+    exact, alternatives = [], []
+    wanted_words = wanted.split()
     for product in products:
         if not isinstance(product, dict) or product.get("productType") != "game":
             continue
@@ -2576,20 +2568,39 @@ def gog_catalog_matches(item, products):
             continue
         title = str(product.get("title", "")).strip()
         game_id = str(product.get("id", "") or "").strip()
-        normalized_title = gog_normalize_title(title)
-        exact = normalized_title == wanted
-        aliased = (verified_alias is not None and game_id == verified_alias["id"]
-                   and normalized_title in {gog_normalize_title(t) for t in verified_alias["titles"]})
-        verified = verified_id is not None and game_id == verified_id and normalized_title == wanted
-        if not (exact or aliased or verified):
-            continue
+        normalized = gog_normalize_title(title)
         url = str(product.get("coverVertical", "") or "").strip()
         parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        if (not game_id or not normalized or parsed.scheme != "https" or
+                not parsed.netloc or parsed.username or parsed.password):
             continue
-        if game_id:
-            matches.append({"id": game_id, "title": title, "download_url": url})
-    return matches[:1]
+        candidate = {"id": game_id, "title": title, "download_url": url}
+        if normalized == wanted:
+            exact.append(candidate)
+            continue
+        # Require the full requested game name as a word-prefix. This accepts
+        # editions but rejects similarly named sequels and unrelated titles.
+        words = normalized.split()
+        if len(words) <= len(wanted_words) or words[:len(wanted_words)] != wanted_words:
+            continue
+        suffix = words[len(wanted_words):]
+        if any(word in suffix for word in ("dlc", "soundtrack", "season", "pass", "upgrade", "pack")):
+            continue
+        similarity = difflib.SequenceMatcher(None, wanted, normalized).ratio()
+        alternatives.append((similarity, len(suffix), candidate))
+    if exact:
+        return exact[:1]
+    alternatives.sort(key=lambda row: (-row[0], row[1], row[2]["title"].casefold()))
+    seen = set()
+    result = []
+    for _, _, candidate in alternatives:
+        if candidate["id"] in seen:
+            continue
+        seen.add(candidate["id"])
+        result.append(candidate)
+        if len(result) == 3:
+            break
+    return result
 
 
 def gog_verified_mafia_ii_page_match(item, error_details=None):
