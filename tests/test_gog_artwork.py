@@ -173,3 +173,27 @@ class GOGArtworkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ArtworkProviderSettingsSourceTests(unittest.TestCase):
+    def test_provider_defaults_and_persistent_controls(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        assignment = next(node for node in tree.body
+                          if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "ARTWORK_PROVIDER_DEFAULTS"
+                                  for target in node.targets))
+        defaults = ast.literal_eval(assignment.value)
+        self.assertEqual(defaults, {
+            "GOG": True, "TheGamesDB": False, "Libretro": True,
+            "x360db": True, "TMDB": True,
+        })
+        self.assertIn('("⚙  Artwork Providers", "ARTWORK_PROVIDERS")', source)
+        self.assertIn("def artwork_provider_set_enabled(provider, enabled):", source)
+        self.assertIn("os.replace(str(temporary), str(target))", source)
+
+    def test_disabled_provider_blocks_network_fetch(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('if not artwork_provider_enabled("TheGamesDB"):', source)
+        self.assertIn('return "DISABLED", 0, 0, 0', source)
+        self.assertIn('if not artwork_provider_enabled(provider):', source)
+        self.assertIn('status == "EMPTY" and artwork_provider_enabled("TheGamesDB")', source)
