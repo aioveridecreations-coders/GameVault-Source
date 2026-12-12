@@ -636,6 +636,58 @@ def get_folder_size_gb(folder: Path) -> float:
     return round(total / (1024 ** 3), 2)
 
 
+# Verified portable executables, relative to each game folder on the detected HDD.
+PORTABLE_GAME_EXES = {
+    "Amazon": {
+        "Adios": r"Adios\Binaries\Win64\Adios-Win64-Shipping.exe",
+        "Breathedge": r"Breathedge\Binaries\Win64\Breathedge-Win64-Shipping.exe",
+        "Brothers - A Tale of Two Sons": r"Binaries\Win32\Brothers.exe",
+        "Caravan SandWitch": r"CaravanSandWitch\Binaries\Win64\CaravanSandWitch-Win64-Shipping.exe",
+        "GYLT": r"Gylt\Binaries\Win64\Gylt-Win64-Shipping.exe",
+        "In Sound Mind": "In Sound Mind.exe",
+        "Kiborg": r"Kiborg\Binaries\Win64\Kiborg-Win64-Shipping.exe",
+        "Lake": "Lake.exe",
+        "Max - The Curse of Brotherhood": "max_build_DRM_0.4.exe",
+        "Shattered - Tale of the Forgotten King": r"ShatteredTOTFK\Binaries\Win64\ShatteredTOTFK-Win64-Shipping.exe",
+        "Warhammer 40 000 - Space Marine": "SpaceMarine.exe",
+    },
+    "GOG Portable": {
+        "BioShock 2 Remastered": r"Build\Final\Bioshock2HD.exe",
+        "BioShock Infinite Complete Edition": r"Binaries\Win32\BioShockInfinite.exe",
+        "BioShock Remastered": r"Build\Final\BioshockHD.exe",
+        "Dishonored": r"Binaries\Win32\Dishonored.exe",
+        "Dishonored 2": "Dishonored2.exe",
+        "Middle-earth Shadow of Mordor": r"x64\ShadowOfMordor.exe",
+        "Prey": r"Binaries\Danielle\x64-GOG\Release\Prey.exe",
+    },
+}
+
+
+def portable_game_launch_spec(game: dict):
+    """Return verified HDD executable, arguments and working directory."""
+    if game.get("mode") != "direct_hdd":
+        return None
+    category = game.get("category")
+    title = game.get("title")
+    relative = PORTABLE_GAME_EXES.get(category, {}).get(title)
+    if not relative:
+        return None
+    folder = Path(game["play_dir"])
+    # Reject a stale catalogue entry pointing outside this HDD's Games tree.
+    try:
+        folder.resolve().relative_to(HDD_GAMES.resolve())
+    except ValueError:
+        raise ValueError(f"Portable game folder is outside the detected HDD: {folder}")
+    executable = folder / relative
+    if not executable.is_file():
+        raise FileNotFoundError(f"Verified portable executable missing: {executable}")
+    if executable.resolve().is_relative_to(HDD_GAMES.resolve()) is False:
+        raise ValueError(f"Portable executable resolves outside the HDD: {executable}")
+    args = ["PCStore=NoStore"] if category == "Amazon" and title == "Caravan SandWitch" else []
+    work_dir = folder if args else executable.parent
+    return executable, args, work_dir
+
+
 def guess_main_exe(game_dir: Path) -> str:
     exes = [
         f for f in game_dir.rglob("*.exe")
@@ -6361,6 +6413,21 @@ class PortableStorefrontHub(ctk.CTk):
                             "size_gb": get_folder_size_gb(folder),
                         })
 
+        gog_portable_dir = HDD_GAMES / "GOG"
+        if gog_portable_dir.is_dir():
+            for folder in sorted(gog_portable_dir.iterdir()):
+                if folder.is_dir() and not is_ignored_folder(folder):
+                    title = folder.name.strip()
+                    if title not in PORTABLE_GAME_EXES["GOG Portable"]:
+                        continue
+                    gid = f"gog-portable-{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
+                    items.append({
+                        "id": gid, "kind": "game", "title": title,
+                        "category": "GOG Portable", "mode": "direct_hdd",
+                        "play_dir": str(folder), "folder_path": str(folder),
+                        "size_gb": get_folder_size_gb(folder),
+                    })
+
         amz_dir = HDD_GAMES / "Amazon Games" / "Library"
         if amz_dir.exists():
             for folder in sorted(amz_dir.iterdir()):
@@ -7078,33 +7145,41 @@ class PortableStorefrontHub(ctk.CTk):
     def _launch_and_watch_worker(self, game: dict):
         title = game["title"]
         play_dir = Path(game["play_dir"])
-        saved_exe = self.app_state.get(game["id"], {}).get("executable")
-        exe_rel = game.get("custom_exe") or saved_exe or guess_main_exe(play_dir)
-
-        if not exe_rel:
-            self.after(0, lambda: messagebox.showerror("Executable Not Found", f"No executable found inside:\n{play_dir}"))
-            return
-
-        exe_path = play_dir / exe_rel
-        if not exe_path.exists():
-            exe_rel = guess_main_exe(play_dir)
-            exe_path = play_dir / exe_rel
-
-        self.app_state[game["id"]] = {"executable": exe_rel}
-        self.save_app_state()
-
-        restored = self.restore_saves_to_host(title)
-        self.set_status(f"{'Restored HDD save & launching' if restored else 'Launching'} '{title}'...")
-
-        proc = None
-        if exe_path.suffix.lower() == ".lnk":
-            target_exe, args, work_dir = resolve_portable_lnk(exe_path, HDD_ROOT)
-            if target_exe and Path(target_exe).exists():
-                proc = subprocess.Popen(f'"{target_exe}" {args}'.strip(), cwd=work_dir, shell=True)
+        try:
+            spec = portable_game_launch_spec(game)
+            if spec is not None:
+                exe_path, launch_args, work_dir = spec
             else:
-                os.startfile(str(exe_path))
-        else:
-            proc = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
+                saved_exe = self.app_state.get(game["id"], {}).get("executable")
+                exe_rel = game.get("custom_exe") or saved_exe or guess_main_exe(play_dir)
+                if not exe_rel:
+                    raise FileNotFoundError(f"No executable found inside: {play_dir}")
+                exe_path = play_dir / exe_rel
+                if not exe_path.is_file():
+                    exe_rel = guess_main_exe(play_dir)
+                    if not exe_rel:
+                        raise FileNotFoundError(f"No executable found inside: {play_dir}")
+                    exe_path = play_dir / exe_rel
+                # Never accept a persisted absolute path outside the selected game folder.
+                exe_path.resolve().relative_to(play_dir.resolve())
+                self.app_state[game["id"]] = {"executable": exe_rel}
+                self.save_app_state()
+                launch_args, work_dir = [], exe_path.parent
+
+            restored = self.restore_saves_to_host(title)
+            self.set_status(f"{'Restored HDD save & launching' if restored else 'Launching'} '{title}'...")
+            if exe_path.suffix.lower() == ".lnk":
+                target_exe, args, shortcut_dir = resolve_portable_lnk(exe_path, HDD_ROOT)
+                if not target_exe or not Path(target_exe).is_file():
+                    raise FileNotFoundError(f"Shortcut target missing: {exe_path}")
+                Path(target_exe).resolve().relative_to(HDD_GAMES.resolve())
+                proc = subprocess.Popen([str(target_exe)] + __import__("shlex").split(args, posix=False), cwd=shortcut_dir)
+            else:
+                proc = subprocess.Popen([str(exe_path)] + launch_args, cwd=str(work_dir))
+        except (OSError, ValueError) as exc:
+            self.set_status(f"Could not launch '{title}': {exc}")
+            self.after(0, lambda error=str(exc): messagebox.showerror("Game Launch Failed", error))
+            return
 
         if proc:
             self.active_sessions.add(title)
