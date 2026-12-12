@@ -2518,6 +2518,11 @@ def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
 
 
 GOG_VERIFIED_TITLE_ALIASES = {
+    # Verified Windows game: BioShock Infinite Complete Edition, product 1752654506.
+    "bioshock infinite": {
+        "id": "1752654506",
+        "titles": ("BioShock Infinite Complete Edition",),
+    },
     # Verified GOG Windows game catalogue entry for the base Dishonored title.
     "dishonored": {
         "id": "1701063787",
@@ -2539,6 +2544,8 @@ GOG_VERIFIED_PRODUCT_IDS = {
 def gog_search_queries(title):
     """Use short, punctuation-safe searches only for verified problem titles."""
     normalized = artwork_provider_normalize_title(title)
+    if normalized == "bioshock infinite":
+        return [title, "BioShock Infinite Complete Edition"]
     if normalized == "mafia ii definitive edition":
         return [title, "Mafia II", "Mafia"]
     if normalized == "the outer worlds spacer s choice edition":
