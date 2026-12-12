@@ -2463,6 +2463,11 @@ def artwork_provider_cached_json(path, url, ttl=ART_PROVIDER_CACHE_TTL):
 
 
 GOG_VERIFIED_TITLE_ALIASES = {
+    # Verified GOG Windows game catalogue entry for the base Dishonored title.
+    "dishonored": {
+        "id": "1701063787",
+        "titles": ("Dishonored - Definitive Edition",),
+    },
     # Confirmed against GOG's catalogue: product 1213504814.
     "middle earth shadow of mordor": {
         "id": "1213504814",
