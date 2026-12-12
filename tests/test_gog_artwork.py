@@ -10,7 +10,10 @@ MODULE = ast.Module(body=[FUNCTION], type_ignores=[])
 NAMESPACE = {"artwork_provider_normalize_title": lambda x: " ".join("".join(c if c.isalnum() else " " for c in str(x).casefold()).split())}
 import urllib.parse
 NAMESPACE["urllib"] = urllib
-NAMESPACE["GOG_VERIFIED_TITLE_ALIASES"] = {"middle earth shadow of mordor": {"id": "1213504814", "titles": ("Middle-earth: Shadow of Mordor Game of the Year Edition",)}}
+NAMESPACE["GOG_VERIFIED_TITLE_ALIASES"] = {
+    "middle earth shadow of mordor": {"id": "1213504814", "titles": ("Middle-earth: Shadow of Mordor Game of the Year Edition",)},
+    "dishonored": {"id": "1701063787", "titles": ("Dishonored - Definitive Edition",)},
+}
 NAMESPACE["GOG_VERIFIED_PRODUCT_IDS"] = {"the outer worlds spacer s choice edition": "1986509485"}
 NAMESPACE["gog_normalize_title"] = lambda x: NAMESPACE["artwork_provider_normalize_title"](str(x).replace("™", "").replace("®", ""))
 exec(compile(ast.fix_missing_locations(MODULE), str(SOURCE), "exec"), NAMESPACE)
@@ -23,6 +26,15 @@ class GOGArtworkTests(unittest.TestCase):
              "operatingSystems": ["windows"], "coverVertical": "https://images.gog-statics.com/a.jpg"}
         p.update(overrides)
         return p
+
+    def test_verified_dishonored_definitive_edition_alias(self):
+        item = {"title": "Dishonored"}
+        valid = self.product(id="1701063787", title="Dishonored - Definitive Edition")
+        self.assertEqual([row["id"] for row in match(item, [valid])], ["1701063787"])
+        self.assertFalse(match(item, [self.product(id="999", title=valid["title"])]))
+        self.assertFalse(match(item, [self.product(id="1431426311", title="Dishonored 2")]))
+        self.assertFalse(match(item, [self.product(id="1707860700", title="Dishonored: Death of the Outsider")]))
+        self.assertFalse(match(item, [self.product(id="1521801184", title="Dishonored: Complete Collection", productType="pack")]))
 
     def test_verified_shadow_of_mordor_goty_alias(self):
         item = {"title": "Middle-earth Shadow of Mordor"}
