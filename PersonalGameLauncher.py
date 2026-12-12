@@ -7323,6 +7323,11 @@ class PortableStorefrontHub(ctk.CTk):
                     raise FileNotFoundError(str(exe_path))
                 launch_args, work_dir = [], exe_path.parent
                 spec = None
+            elif game.get("category") == "PC Mod":
+                direct = play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"
+                if not direct.is_file():
+                    raise FileNotFoundError(f"Lucas Mod Launcher missing: {direct}")
+                spec = (direct, ["-launch"], play_dir)
             else:
                 spec = portable_game_launch_spec(game)
             if spec is not None:
