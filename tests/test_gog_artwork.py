@@ -156,7 +156,7 @@ class GOGArtworkTests(unittest.TestCase):
     def test_gog_first_fallback_and_cross_provider_reuse(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('if source in ("Amazon", "GOG", "GOG Offline Installer", "The Simpsons Hit and Run"):', source)
-        self.assertIn('if provider == "GOG" and status == "EMPTY":', source)
+        self.assertIn('if provider == "GOG" and status == "EMPTY" and artwork_provider_enabled("TheGamesDB"):', source)
         self.assertIn('pc_artwork_existing(item)', source)
         self.assertIn('if state == "MANUAL" or (state == "PENDING" and not rejected_artwork and not manual_artwork_is_reset(item)):', source)
         self.assertIn('if state == "APPROVED" and not rejected_artwork and not manual_artwork_is_reset(item):', source)
