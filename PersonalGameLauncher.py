@@ -651,7 +651,7 @@ PORTABLE_GAME_EXES = {
         "Shattered - Tale of the Forgotten King": r"ShatteredTOTFK\Binaries\Win64\ShatteredTOTFK-Win64-Shipping.exe",
         "Warhammer 40 000 - Space Marine": "SpaceMarine.exe",
     },
-    "GOG Portable": {
+    "GOG": {
         "BioShock 2 Remastered": r"Build\Final\Bioshock2HD.exe",
         "BioShock Infinite Complete Edition": r"Binaries\Win32\BioShockInfinite.exe",
         "BioShock Remastered": r"Build\Final\BioshockHD.exe",
@@ -6418,12 +6418,12 @@ class PortableStorefrontHub(ctk.CTk):
             for folder in sorted(gog_portable_dir.iterdir()):
                 if folder.is_dir() and not is_ignored_folder(folder):
                     title = folder.name.strip()
-                    if title not in PORTABLE_GAME_EXES["GOG Portable"]:
+                    if title not in PORTABLE_GAME_EXES["GOG"]:
                         continue
                     gid = f"gog-portable-{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
                     items.append({
                         "id": gid, "kind": "game", "title": title,
-                        "category": "GOG Portable", "mode": "direct_hdd",
+                        "category": "GOG", "mode": "direct_hdd",
                         "play_dir": str(folder), "folder_path": str(folder),
                         "size_gb": get_folder_size_gb(folder),
                     })
