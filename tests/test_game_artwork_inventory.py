@@ -572,3 +572,9 @@ class PortableLaunchOverrideRegressionTests(unittest.TestCase):
         self.assertIn('relative = path.relative_to(folder.resolve())', source)
         self.assertIn('target.relative_to(HDD_GAMES.resolve())', source)
         self.assertIn('relative.is_absolute() or ".." in relative.parts', source)
+
+    def test_simpsons_legacy_shortcut_is_migrated_without_overwriting_manual_exe(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('Path(saved).name.casefold() == "the simpsons hit and run.lnk"', source)
+        self.assertIn('previous.pop("executable", None)', source)
+        self.assertIn('portable_launch_override(game, self.app_state, "executable", {".exe"}) or play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"', source)
