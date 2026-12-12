@@ -37,6 +37,17 @@ class GOGTabsTests(unittest.TestCase):
         self.assertIn("self.gog_nav_frame.pack(", source)
         self.assertNotIn('self.gog_view = "play"', source)
 
+    def test_install_tab_always_runs_original_interactive_installer(self):
+        self.assertIn('if mode == "install_host":', TEXT)
+        self.assertIn('"⬇ Run Installer"', TEXT)
+        self.assertIn('"run_installer"', method_source("_on_canvas_click"))
+        launcher = method_source("start_install_gog")
+        self.assertIn("subprocess.Popen([str(installer)], cwd=str(folder))", launcher)
+        self.assertNotIn("/VERYSILENT", launcher)
+        self.assertNotIn("/DIR=", launcher)
+        self.assertNotIn("self.save_app_state()", launcher)
+        self.assertNotIn("restore_saves_to_host", launcher)
+
     def test_installer_and_portable_entries_have_separate_ids(self):
         source = method_source("build_full_catalog")
         self.assertIn('gid = f"gog-install-', source)
