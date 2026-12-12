@@ -7290,11 +7290,10 @@ class PortableStorefrontHub(ctk.CTk):
         if game["mode"] == "emu_hdd":
             rom_path = Path(game["rom_path"])
             if game["system"] == "Xbox 360":
-                candidates = list((HDD_EMU / "Xbox 360").rglob("xenia*.exe")) + list((HDD_EMU / "Emulators").rglob("xenia*.exe"))
-                if not candidates:
-                    messagebox.showerror("Xenia Missing", f"Could not find xenia.exe in {HDD_EMU}\\Xbox 360")
+                xenia_exe = HDD_EMU / "Xbox 360" / "xenia_manager" / "Emulators" / "Xenia Canary" / "xenia_canary.exe"
+                if not xenia_exe.is_file():
+                    messagebox.showerror("Xenia Missing", f"Could not find Xenia Canary: {xenia_exe}")
                     return
-                xenia_exe = candidates[0]
                 subprocess.Popen([str(xenia_exe), str(rom_path)], cwd=str(xenia_exe.parent))
             else:
                 cfg = EMULATOR_MAP[game["system"]]
