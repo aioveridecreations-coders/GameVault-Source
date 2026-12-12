@@ -4463,6 +4463,24 @@ def build_poster_image(item: dict, width: int, height: int) -> Image.Image:
 
     # 3. Cached artwork, unless this exact image was explicitly rejected.
     art_file = HDD_ART / f"{item['id']}.jpg"
+    # Portable GOG entries share the already-approved offline-installer cover
+    # without moving or duplicating artwork or altering manual override records.
+    if item.get("category") == "GOG" and item.get("mode") == "direct_hdd":
+        shared_id = "gog-install-" + re.sub(r"[^a-z0-9]+", "-", item["title"].lower()).strip("-")
+        shared_item = dict(item, id=shared_id)
+        shared_manual = manual_artwork_path(shared_item)
+        if shared_manual is not None:
+            try:
+                with Image.open(shared_manual) as im:
+                    return crop_and_resize_poster(im.convert("RGB"), width, height)
+            except Exception:
+                pass
+        shared_cache = HDD_ART / f"{shared_id}.jpg"
+        if shared_cache.is_file() and not (
+            manual_artwork_is_reset(shared_item)
+            or manual_artwork_rejected_cache_matches(shared_item, shared_cache)
+        ):
+            art_file = shared_cache
     rejected_cache = manual_artwork_rejected_cache_matches(item, art_file) or manual_artwork_is_reset(item)
     if not rejected_cache and not art_file.exists() and item.get("folder_path") and item.get("media_type") != "MUSIC":
         folder = Path(item["folder_path"])
@@ -7002,25 +7020,28 @@ class PortableStorefrontHub(ctk.CTk):
                 "Wait for the current artwork fetch to finish before retrying one item.",
             )
             return
-        if not manual_artwork_reset_display(item):
-            messagebox.showerror(
-                "Retry Not Started",
-                "GameVault could not mark the artwork for a fresh review.",
-            )
-            return
         if item.get("kind") == "game":
             targets = {
                 str(target.get("id", "")): target
                 for target in tgdb_scan_allowed_game_targets()
             }
             target = targets.get(str(item.get("id", "")))
+            if target is None and item.get("category") == "GOG" and item.get("mode") == "direct_hdd":
+                shared_id = "gog-install-" + re.sub(r"[^a-z0-9]+", "-", item["title"].lower()).strip("-")
+                target = targets.get(shared_id)
             if target is None:
                 messagebox.showwarning(
                     "Artwork Retry Unavailable",
                     "No supported artwork provider target was found for this game.",
                 )
                 return
+            if not manual_artwork_reset_display(target):
+                messagebox.showerror("Retry Not Started", "Could not reset artwork for a fresh review.")
+                return
             self.start_fetch_game_artwork(targets=[target])
+            return
+        if not manual_artwork_reset_display(item):
+            messagebox.showerror("Retry Not Started", "Could not reset artwork for a fresh review.")
             return
         if item.get("media_type") in ("MOVIES", "TV"):
             threading.Thread(
