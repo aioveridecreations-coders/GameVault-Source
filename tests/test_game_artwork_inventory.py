@@ -547,3 +547,28 @@ class SidebarLayoutTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PortableLaunchOverrideRegressionTests(unittest.TestCase):
+    def test_launch_path_controls_exist_for_all_categories(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('Change {kind}...', source)
+        self.assertIn('Reset Launch Path', source)
+        self.assertIn('def select_launch_file(self, game: dict):', source)
+        self.assertIn('def reset_launch_path(self, game: dict):', source)
+
+    def test_xbox_uses_verified_canary_not_wildcard(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('"Xenia Canary" / "xenia_canary.exe"', source)
+        self.assertNotIn('rglob("xenia*.exe")', source)
+
+    def test_simpsons_direct_launcher_preserves_argument(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('"Lucas Simpsons Hit & Run Mod Launcher.exe"', source)
+        self.assertIn('spec = (direct, ["-launch"], play_dir)', source)
+
+    def test_manual_paths_are_relative_and_confined_to_hdd(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('relative = path.relative_to(folder.resolve())', source)
+        self.assertIn('target.relative_to(HDD_GAMES.resolve())', source)
+        self.assertIn('relative.is_absolute() or ".." in relative.parts', source)
