@@ -722,6 +722,59 @@ def clean_search_title(raw: str) -> str:
 
 
 
+# Provider network preferences live beside the portable GameVault configuration.
+# Turning a provider off never removes its cache, manifests, or approvals.
+ARTWORK_PROVIDER_SETTINGS_FILE = HDD_GAMES / "_GameVault" / "Config" / "Artwork-Providers.json"
+ARTWORK_PROVIDER_DEFAULTS = {
+    "GOG": True, "TheGamesDB": False, "Libretro": True,
+    "x360db": True, "TMDB": True,
+}
+
+
+def artwork_provider_settings():
+    values = dict(ARTWORK_PROVIDER_DEFAULTS)
+    try:
+        if ARTWORK_PROVIDER_SETTINGS_FILE.is_file():
+            with ARTWORK_PROVIDER_SETTINGS_FILE.open("r", encoding="utf-8") as stream:
+                stored = json.load(stream)
+            if isinstance(stored, dict):
+                for provider in values:
+                    if type(stored.get(provider)) is bool:
+                        values[provider] = stored[provider]
+    except (OSError, ValueError, TypeError):
+        pass
+    return values
+
+
+def artwork_provider_enabled(provider):
+    return artwork_provider_settings().get(provider, False)
+
+
+def artwork_provider_set_enabled(provider, enabled):
+    if provider not in ARTWORK_PROVIDER_DEFAULTS or type(enabled) is not bool:
+        return False
+    settings = artwork_provider_settings()
+    settings[provider] = enabled
+    target = ARTWORK_PROVIDER_SETTINGS_FILE
+    temporary = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         dir=str(target.parent), suffix=".tmp",
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(settings, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(str(temporary), str(target))
+        return True
+    except OSError:
+        return False
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 # Portable TheGamesDB approved-artwork integration.
 TGDB_CONFIG_DIR = HDD_GAMES / "_GameVault" / "Config"
 TGDB_APPROVAL_FILE = TGDB_CONFIG_DIR / "Artwork-Candidate-Selection.csv"
@@ -1635,6 +1688,8 @@ def tgdb_search_and_stage(item: dict, error_details=None):
     def note(message):
         if error_details is not None:
             error_details.append(str(message)[:300])
+    if not artwork_provider_enabled("TheGamesDB"):
+        return "DISABLED", 0, 0, 0
     if TGDB_QUOTA_EXHAUSTED_THIS_SESSION:
         note("TheGamesDB HTTP 429: quota/rate limit reached; remaining requests skipped this session.")
         return "QUOTA_EXHAUSTED", 0, 0, 0
@@ -4505,6 +4560,7 @@ class PortableStorefrontHub(ctk.CTk):
             ("📺  TV Shows", "TV"),
             ("🎵  Music", "MUSIC"),
             ("\U0001F5BC  Review Artwork", "REVIEW_ARTWORK"),
+            ("⚙  Artwork Providers", "ARTWORK_PROVIDERS"),
         ]
         for label, key in media_navs:
             btn = ctk.CTkButton(
@@ -4690,6 +4746,8 @@ class PortableStorefrontHub(ctk.CTk):
         canvas_wrap.pack(fill="both", expand=True, padx=16, pady=4)
         self.canvas_wrap = canvas_wrap
         self.review_frame = ctk.CTkScrollableFrame(main_panel, fg_color="#121212", corner_radius=0)
+        self.providers_frame = ctk.CTkScrollableFrame(main_panel, fg_color="#121212", corner_radius=0)
+        self.build_artwork_providers_page()
         self.review_photo_refs = []
         self.review_card_widgets = {}
         self.review_group_widgets = {}
@@ -4730,6 +4788,49 @@ class PortableStorefrontHub(ctk.CTk):
             self.tile_width = new_w
             self.schedule_redraw()
 
+    def build_artwork_providers_page(self):
+        ctk.CTkLabel(self.providers_frame, text="Artwork Providers",
+                     font=ctk.CTkFont(size=22, weight="bold")).pack(anchor="w", padx=16, pady=(18, 4))
+        ctk.CTkLabel(
+            self.providers_frame,
+            text="Disable network requests without deleting downloaded artwork, approvals or review history.",
+            text_color="#a1a1aa", wraplength=700, justify="left"
+        ).pack(anchor="w", padx=16, pady=(0, 12))
+        self.provider_switches = {}
+        for provider, description in (
+            ("GOG", "GOG catalogue artwork"),
+            ("TheGamesDB", "Amazon and fallback PC artwork (disabled by default)"),
+            ("Libretro", "Retro ROM artwork"),
+            ("x360db", "Xbox 360 artwork"),
+            ("TMDB", "Movies and TV artwork"),
+        ):
+            line = ctk.CTkFrame(self.providers_frame, fg_color="#202025", corner_radius=8)
+            line.pack(fill="x", padx=16, pady=4)
+            ctk.CTkLabel(line, text=provider + " — " + description,
+                         font=ctk.CTkFont(size=14)).pack(side="left", padx=14, pady=12)
+            toggle = ctk.CTkSwitch(
+                line, text="", width=48,
+                command=lambda p=provider: self._save_artwork_provider_switch(p),
+            )
+            toggle.pack(side="right", padx=14)
+            self.provider_switches[provider] = toggle
+
+    def refresh_artwork_providers_page(self):
+        settings = artwork_provider_settings()
+        for provider, toggle in self.provider_switches.items():
+            if settings[provider]:
+                toggle.select()
+            else:
+                toggle.deselect()
+
+    def _save_artwork_provider_switch(self, provider):
+        enabled = bool(self.provider_switches[provider].get())
+        if not artwork_provider_set_enabled(provider, enabled):
+            self.refresh_artwork_providers_page()
+            messagebox.showerror("Provider Settings", "Could not save provider settings.")
+            return
+        self.set_status(f"{provider} network requests {'enabled' if enabled else 'disabled'}.")
+
     def set_filter(self, key: str):
         self.active_filter = key
 
@@ -4739,6 +4840,17 @@ class PortableStorefrontHub(ctk.CTk):
         self.emulation_nav_frame.pack_forget()
         self.canvas_wrap.pack_forget()
         self.review_frame.pack_forget()
+        self.providers_frame.pack_forget()
+
+        if key == "ARTWORK_PROVIDERS":
+            self.section_title.configure(text="Artwork Providers")
+            for k, btn in self.nav_buttons.items():
+                active = k == key
+                btn.configure(fg_color="#2a2a32" if active else "transparent",
+                              text_color="#ffffff" if active else "#a1a1aa")
+            self.refresh_artwork_providers_page()
+            self.providers_frame.pack(fill="both", expand=True, padx=16, pady=4, before=self.footer)
+            return
 
         if key == "REVIEW_ARTWORK":
             self.section_title.configure(text="Review Artwork")
@@ -5916,6 +6028,9 @@ class PortableStorefrontHub(ctk.CTk):
                     ):
                         game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "PENDING")
                         continue
+                    if not artwork_provider_enabled(provider):
+                        game_artwork_inventory_update(GAME_ARTWORK_INVENTORY_FILE, item["id"], "DISABLED")
+                        continue
                     item_errors = []
                     status, found, saved = (
                         x360db_fetch_and_stage(item, item_errors)
@@ -5925,7 +6040,7 @@ class PortableStorefrontHub(ctk.CTk):
                         else libretro_fetch_and_stage(item, item_errors)
                     )
                     failed = 1 if status == "DOWNLOAD_ERROR" else 0
-                    if provider == "GOG" and status == "EMPTY":
+                    if provider == "GOG" and status == "EMPTY" and artwork_provider_enabled("TheGamesDB"):
                         # A confirmed GOG no-match is the only reason to try TheGamesDB.
                         # API errors and failed downloads must never trigger fallback.
                         provider_counts["TheGamesDB"] += 1
