@@ -663,6 +663,30 @@ PORTABLE_GAME_EXES = {
 }
 
 
+def portable_launch_folder(game: dict) -> Path:
+    if game.get("mode") == "emu_hdd":
+        return HDD_EMU / "Xbox 360" / "Xbox 360 ISO" if game.get("system") == "Xbox 360" else HDD_EMU / "ROMs" / game["system"]
+    if game.get("mode") == "install_host":
+        return Path(game["folder_path"])
+    return Path(game["play_dir"])
+
+
+def portable_launch_override(game: dict, state: dict, key: str, suffixes: set) -> Path | None:
+    saved = state.get(game["id"], {}).get(key)
+    if not saved:
+        return None
+    folder = portable_launch_folder(game).resolve()
+    relative = Path(saved)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("Manual launch selection must be a relative HDD path.")
+    target = (folder / relative).resolve()
+    target.relative_to(folder)
+    target.relative_to(HDD_GAMES.resolve())
+    if not target.is_file() or target.suffix.casefold() not in suffixes:
+        raise FileNotFoundError(f"Saved launch file is missing or invalid: {target}")
+    return target
+
+
 def portable_game_launch_spec(game: dict):
     """Return verified HDD executable, arguments and working directory."""
     if game.get("mode") != "direct_hdd":
@@ -6996,10 +7020,17 @@ class PortableStorefrontHub(ctk.CTk):
         for x1, y1, x2, y2, item in reversed(self.artwork_hitboxes):
             if x1 <= cx <= x2 and y1 <= cy <= y2:
                 menu = tk.Menu(self, tearoff=0)
-                if item.get("category") == "GOG" and item.get("mode") == "direct_hdd":
-                    current = gog_game_executable(item, self.app_state) or "(not selected)"
-                    menu.add_command(label=f"Game EXE: {current}", state="disabled")
-                    menu.add_command(label="Change Game EXE...", command=lambda selected=dict(item): self.select_gog_executable(selected))
+                if item.get("mode") in ("direct_hdd", "emu_hdd", "install_host"):
+                    kind = ("Installer EXE" if item.get("mode") == "install_host" else
+                            "Game File" if item.get("system") == "Xbox 360" else
+                            "ROM File" if item.get("mode") == "emu_hdd" else "Game EXE")
+                    key = "executable" if item.get("mode") == "direct_hdd" else "launch_file"
+                    current = self.app_state.get(item["id"], {}).get(key)
+                    if not current:
+                        current = str(item.get("installer_path") or item.get("rom_path") or item.get("custom_exe") or "(automatic)")
+                    menu.add_command(label=f"{kind}: {current}", state="disabled")
+                    menu.add_command(label=f"Change {kind}...", command=lambda selected=dict(item): self.select_launch_file(selected))
+                    menu.add_command(label="Reset Launch Path", command=lambda selected=dict(item): self.reset_launch_path(selected))
                     menu.add_separator()
                 menu.add_command(
                     label="Change Artwork...",
@@ -7241,6 +7272,50 @@ class PortableStorefrontHub(ctk.CTk):
             os.startfile(target)
 
 
+    def select_launch_file(self, game: dict):
+        folder = portable_launch_folder(game)
+        mode = game.get("mode")
+        suffixes = ({".iso", ".xex"} if game.get("system") == "Xbox 360" else
+                    set(ROM_EXTENSIONS) if mode == "emu_hdd" else {".exe"})
+        if not folder.is_dir():
+            messagebox.showerror("Folder Missing", str(folder))
+            return
+        chosen = filedialog.askopenfilename(
+            title=f"Choose launch file for {game['title']}", initialdir=str(folder),
+            filetypes=[("Supported files", " ".join("*" + ext for ext in sorted(suffixes)))])
+        if not chosen:
+            return
+        try:
+            path = Path(chosen).resolve()
+            relative = path.relative_to(folder.resolve())
+            path.relative_to(HDD_GAMES.resolve())
+            if not path.is_file() or path.suffix.casefold() not in suffixes:
+                raise ValueError("Unsupported launch file.")
+            if mode == "install_host" and not path.name.casefold().startswith("setup_"):
+                raise ValueError("GOG installers must be setup_*.exe.")
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Invalid Launch File", str(exc))
+            return
+        key = "executable" if mode == "direct_hdd" else "launch_file"
+        previous = dict(self.app_state.get(game["id"], {}))
+        previous[key] = str(relative)
+        self.app_state[game["id"]] = previous
+        self.save_app_state()
+        self.set_status(f"Saved launch path for '{game['title']}': {relative}")
+        self.schedule_redraw()
+
+    def reset_launch_path(self, game: dict):
+        key = "executable" if game.get("mode") == "direct_hdd" else "launch_file"
+        previous = dict(self.app_state.get(game["id"], {}))
+        previous.pop(key, None)
+        if previous:
+            self.app_state[game["id"]] = previous
+        else:
+            self.app_state.pop(game["id"], None)
+        self.save_app_state()
+        self.set_status(f"Reset launch path for '{game['title']}'.")
+        self.schedule_redraw()
+
     def select_gog_executable(self, game: dict):
         if game.get("category") != "GOG" or game.get("mode") != "direct_hdd":
             return
@@ -7272,8 +7347,8 @@ class PortableStorefrontHub(ctk.CTk):
         if game.get("mode") != "install_host" or game.get("category") != "GOG":
             messagebox.showerror("Installer Unavailable", "This is not a GOG offline installer.")
             return
-        installer = Path(str(game.get("installer_path", "")))
         folder = Path(str(game.get("folder_path", "")))
+        installer = portable_launch_override(game, self.app_state, "launch_file", {".exe"}) or Path(str(game.get("installer_path", "")))
         try:
             # Re-resolve from the currently detected portable library folder.
             folder.resolve().relative_to((HDD_GAMES / "GOG Offline Installer").resolve())
@@ -7288,7 +7363,7 @@ class PortableStorefrontHub(ctk.CTk):
 
     def play_game(self, game: dict):
         if game["mode"] == "emu_hdd":
-            rom_path = Path(game["rom_path"])
+            rom_path = portable_launch_override(game, self.app_state, "launch_file", {".iso", ".xex"} if game["system"] == "Xbox 360" else set(ROM_EXTENSIONS)) or Path(game["rom_path"])
             if game["system"] == "Xbox 360":
                 xenia_exe = HDD_EMU / "Xbox 360" / "xenia_manager" / "Emulators" / "Xenia Canary" / "xenia_canary.exe"
                 if not xenia_exe.is_file():
@@ -7324,12 +7399,17 @@ class PortableStorefrontHub(ctk.CTk):
                 launch_args, work_dir = [], exe_path.parent
                 spec = None
             elif game.get("category") == "PC Mod":
-                direct = play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"
+                direct = portable_launch_override(game, self.app_state, "executable", {".exe"}) or play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"
                 if not direct.is_file():
                     raise FileNotFoundError(f"Lucas Mod Launcher missing: {direct}")
                 spec = (direct, ["-launch"], play_dir)
             else:
-                spec = portable_game_launch_spec(game)
+                manual = portable_launch_override(game, self.app_state, "executable", {".exe"})
+                if manual:
+                    args = ["PCStore=NoStore"] if game.get("category") == "Amazon" and game.get("title") == "Caravan SandWitch" else []
+                    spec = (manual, args, play_dir if args else manual.parent)
+                else:
+                    spec = portable_game_launch_spec(game)
             if spec is not None:
                 exe_path, launch_args, work_dir = spec
             elif not (game.get("category") == "GOG" and game.get("mode") == "direct_hdd"):
