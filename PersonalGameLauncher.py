@@ -7399,6 +7399,17 @@ class PortableStorefrontHub(ctk.CTk):
                 launch_args, work_dir = [], exe_path.parent
                 spec = None
             elif game.get("category") == "PC Mod":
+                # Older versions saved the Simpsons shortcut as the launch file.
+                # Migrate only that legacy shortcut; retain genuine manual EXE choices.
+                saved = self.app_state.get(game["id"], {}).get("executable", "")
+                if Path(saved).name.casefold() == "the simpsons hit and run.lnk":
+                    previous = dict(self.app_state.get(game["id"], {}))
+                    previous.pop("executable", None)
+                    if previous:
+                        self.app_state[game["id"]] = previous
+                    else:
+                        self.app_state.pop(game["id"], None)
+                    self.save_app_state()
                 direct = portable_launch_override(game, self.app_state, "executable", {".exe"}) or play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"
                 if not direct.is_file():
                     raise FileNotFoundError(f"Lucas Mod Launcher missing: {direct}")
