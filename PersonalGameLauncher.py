@@ -688,6 +688,61 @@ def portable_game_launch_spec(game: dict):
     return executable, args, work_dir
 
 
+def gog_executable_candidates(folder: Path) -> list[Path]:
+    """Use patterns learned from seven verified GOG games, not file size alone."""
+    blocked = ("setup", "install", "unins", "crash", "report", "config", "settings",
+               "redist", "vcredist", "dxsetup", "launcher", "benchmark", "support",
+               "unitycrash", "ue4prereq", "notification", "helper", "updater")
+    try:
+        return [p for p in folder.rglob("*.exe") if p.is_file()
+                and not any(word in p.stem.casefold() for word in blocked)
+                and p.resolve().is_relative_to(folder.resolve())]
+    except OSError:
+        return []
+
+
+def detect_gog_executable(folder: Path) -> str:
+    """Conservative auto-choice; ambiguous candidates require user selection."""
+    candidates = gog_executable_candidates(folder)
+    if not candidates:
+        return ""
+    title = re.sub(r"[^a-z0-9]", "", folder.name.casefold())
+    def score(p):
+        stem = re.sub(r"[^a-z0-9]", "", p.stem.casefold())
+        parts = [part.casefold() for part in p.relative_to(folder).parts[:-1]]
+        result = 0
+        if stem == title:
+            result += 12
+        elif len(stem) >= 5 and (stem in title or title in stem):
+            result += 7
+        if any(part in {"binaries", "win32", "win64", "x64", "x86",
+                        "build", "final", "release", "x64-gog"} for part in parts):
+            result += 3
+        return result
+    ranked = sorted(((score(p), p) for p in candidates), key=lambda x: -x[0])
+    if ranked[0][0] < 7 or (len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 4):
+        return ""
+    return str(ranked[0][1].relative_to(folder))
+
+
+def gog_game_executable(game: dict, state: dict) -> str:
+    folder = Path(game["play_dir"])
+    saved = state.get(game["id"], {}).get("executable")
+    if saved:
+        path = Path(saved)
+        if not path.is_absolute() and (folder / path).is_file():
+            try:
+                (folder / path).resolve().relative_to(folder.resolve())
+                return str(path)
+            except ValueError:
+                pass
+        return ""  # Do not silently replace a missing manual selection.
+    verified = PORTABLE_GAME_EXES["GOG"].get(game["title"])
+    if verified:
+        return verified if (folder / verified).is_file() else ""
+    return detect_gog_executable(folder)
+
+
 def guess_main_exe(game_dir: Path) -> str:
     exes = [
         f for f in game_dir.rglob("*.exe")
@@ -6478,8 +6533,6 @@ class PortableStorefrontHub(ctk.CTk):
             for folder in sorted(gog_portable_dir.iterdir()):
                 if folder.is_dir() and not is_ignored_folder(folder):
                     title = folder.name.strip()
-                    if title not in PORTABLE_GAME_EXES["GOG"]:
-                        continue
                     gid = f"gog-portable-{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
                     items.append({
                         "id": gid, "kind": "game", "title": title,
@@ -6704,6 +6757,8 @@ class PortableStorefrontHub(ctk.CTk):
         }
 
     def is_ready_to_play(self, game: dict) -> bool:
+        if game.get("category") == "GOG" and game.get("mode") == "direct_hdd":
+            return bool(gog_game_executable(game, self.app_state))
         if game["mode"] in {"direct_hdd", "emu_hdd"}:
             return True
         install_dir = Path(game["play_dir"])
@@ -6902,6 +6957,10 @@ class PortableStorefrontHub(ctk.CTk):
                     fill="#ffffff", font=("Segoe UI", 9, "bold")
                 )
                 self.hitboxes.append((px, by, px + poster_w, by + bh, "run_installer", item))
+            elif mode == "direct_hdd" and item.get("category") == "GOG" and not ready:
+                self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill="#2563eb", outline="")
+                self.canvas.create_text(px + poster_w // 2, by + bh // 2, text="Select Game EXE", fill="#ffffff", font=("Segoe UI", 9, "bold"))
+                self.hitboxes.append((px, by, px + poster_w, by + bh, "select_gog_exe", item))
             elif mode in {"emu_hdd", "direct_hdd"}:
                 btn_color = "#16a34a" if mode == "direct_hdd" else "#0284c7"
                 self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill=btn_color, outline="")
@@ -6937,6 +6996,11 @@ class PortableStorefrontHub(ctk.CTk):
         for x1, y1, x2, y2, item in reversed(self.artwork_hitboxes):
             if x1 <= cx <= x2 and y1 <= cy <= y2:
                 menu = tk.Menu(self, tearoff=0)
+                if item.get("category") == "GOG" and item.get("mode") == "direct_hdd":
+                    current = gog_game_executable(item, self.app_state) or "(not selected)"
+                    menu.add_command(label=f"Game EXE: {current}", state="disabled")
+                    menu.add_command(label="Change Game EXE...", command=lambda selected=dict(item): self.select_gog_executable(selected))
+                    menu.add_separator()
                 menu.add_command(
                     label="Change Artwork...",
                     command=lambda selected=dict(item): self._change_item_artwork(selected),
@@ -7099,6 +7163,8 @@ class PortableStorefrontHub(ctk.CTk):
                     self.uninstall_gog(item)
                 elif action == "run_installer":
                     self.start_install_gog(item)
+                elif action == "select_gog_exe":
+                    self.select_gog_executable(item)
                 elif action == "browse_group":
                     self.open_music_group(item)
                 elif action == "song":
@@ -7175,6 +7241,32 @@ class PortableStorefrontHub(ctk.CTk):
             os.startfile(target)
 
 
+    def select_gog_executable(self, game: dict):
+        if game.get("category") != "GOG" or game.get("mode") != "direct_hdd":
+            return
+        folder = Path(game["play_dir"])
+        if not folder.is_dir():
+            messagebox.showerror("Game Folder Missing", str(folder))
+            return
+        chosen = filedialog.askopenfilename(
+            title=f"Select game executable for {game['title']}",
+            initialdir=str(folder), filetypes=[("Executable files", "*.exe")])
+        if not chosen:
+            return
+        try:
+            relative = Path(chosen).resolve().relative_to(folder.resolve())
+            if relative.suffix.casefold() != ".exe" or not Path(chosen).is_file():
+                raise ValueError("Choose an existing .exe file.")
+        except ValueError:
+            messagebox.showerror("Invalid Game EXE", "Select an executable inside this game's folder on the external HDD.")
+            return
+        previous = dict(self.app_state.get(game["id"], {}))
+        previous["executable"] = str(relative)
+        self.app_state[game["id"]] = previous
+        self.save_app_state()
+        self.set_status(f"Saved game executable for '{game['title']}': {relative}")
+        self.schedule_redraw()
+
     def start_install_gog(self, game: dict):
         """Open the original interactive GOG setup; do not manage destination."""
         if game.get("mode") != "install_host" or game.get("category") != "GOG":
@@ -7221,10 +7313,22 @@ class PortableStorefrontHub(ctk.CTk):
         title = game["title"]
         play_dir = Path(game["play_dir"])
         try:
-            spec = portable_game_launch_spec(game)
+            if game.get("category") == "GOG" and game.get("mode") == "direct_hdd":
+                relative = gog_game_executable(game, self.app_state)
+                if not relative:
+                    self.after(0, lambda: self.select_gog_executable(game))
+                    return
+                exe_path = (play_dir / relative).resolve()
+                exe_path.relative_to(play_dir.resolve())
+                if not exe_path.is_file():
+                    raise FileNotFoundError(str(exe_path))
+                launch_args, work_dir = [], exe_path.parent
+                spec = None
+            else:
+                spec = portable_game_launch_spec(game)
             if spec is not None:
                 exe_path, launch_args, work_dir = spec
-            else:
+            elif not (game.get("category") == "GOG" and game.get("mode") == "direct_hdd"):
                 saved_exe = self.app_state.get(game["id"], {}).get("executable")
                 exe_rel = game.get("custom_exe") or saved_exe or guess_main_exe(play_dir)
                 if not exe_rel:
