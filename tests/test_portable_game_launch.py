@@ -29,9 +29,11 @@ class PortableLaunchTests(unittest.TestCase):
     def test_portable_launcher_has_no_shortcut_fallback(self):
         src = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), NODES["PortableStorefrontHub"])
         worker = src[src.index("def _launch_and_watch_worker"):src.index("def uninstall_gog")]
-        self.assertIn("portable_game_launch_spec(game)", worker)
+        self.assertIn("portable_direct_executable(game, self.app_state)", worker)
+        self.assertNotIn("resolve_portable_lnk(", worker)
+        self.assertNotIn("guess_main_exe(", worker)
         self.assertNotIn("os.startfile(str(exe_path))", worker)
-        self.assertIn("PCStore=NoStore", ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), NODES["portable_game_launch_spec"]))
+        self.assertIn("PCStore=NoStore", worker)
 
 
 if __name__ == "__main__":
