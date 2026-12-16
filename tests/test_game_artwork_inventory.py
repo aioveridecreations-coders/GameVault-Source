@@ -565,7 +565,7 @@ class PortableLaunchOverrideRegressionTests(unittest.TestCase):
     def test_simpsons_direct_launcher_preserves_argument(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('"Lucas Simpsons Hit & Run Mod Launcher.exe"', source)
-        self.assertIn('spec = (direct, ["-launch"], play_dir)', source)
+        self.assertIn('["-launch"] if game.get("category") == "PC Mod" else []', source)
 
     def test_manual_paths_are_relative_and_confined_to_hdd(self):
         source = SOURCE.read_text(encoding="utf-8")
@@ -575,6 +575,6 @@ class PortableLaunchOverrideRegressionTests(unittest.TestCase):
 
     def test_simpsons_legacy_shortcut_is_migrated_without_overwriting_manual_exe(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn('Path(saved).name.casefold() == "the simpsons hit and run.lnk"', source)
-        self.assertIn('previous.pop("executable", None)', source)
-        self.assertIn('portable_launch_override(game, self.app_state, "executable", {".exe"}) or play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"', source)
+        self.assertIn('Path(saved).suffix.casefold() == ".lnk"', source)
+        self.assertIn('saved = None', source)
+        self.assertIn('portable_direct_executable(game, self.app_state)', source)
