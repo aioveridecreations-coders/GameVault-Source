@@ -64,5 +64,21 @@ class PortableLaunchTests(unittest.TestCase):
         self.assertNotIn("self.app_state.pop(", source)
         self.assertIn("newly_detected", source)
 
+    def test_launch_worker_queues_ui_operations(self):
+        hub = NODES["PortableStorefrontHub"]
+        methods = {node.name: node for node in hub.body if isinstance(node, ast.FunctionDef)}
+        source = SOURCE.read_text(encoding="utf-8")
+        worker = ast.get_source_segment(source, methods["_launch_and_watch_worker"])
+        status = ast.get_source_segment(source, methods["set_status"])
+        dispatch = ast.get_source_segment(source, methods["_dispatch_ui"])
+        drain = ast.get_source_segment(source, methods["_drain_ui_dispatch_queue"])
+        self.assertIn("self._dispatch_ui(lambda: self.select_launch_file(game))", worker)
+        self.assertIn('self._dispatch_ui(lambda error=str(exc): messagebox.showerror(', worker)
+        self.assertNotIn("self.after(", worker)
+        self.assertIn("self._dispatch_ui(", status)
+        self.assertIn("self._ui_dispatch_queue.put(callback)", dispatch)
+        self.assertIn("self._ui_dispatch_queue.get_nowait()", drain)
+        self.assertIn("callback()", drain)
+
 if __name__ == "__main__":
     unittest.main()
