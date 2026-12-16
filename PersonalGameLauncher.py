@@ -712,6 +712,32 @@ def portable_game_launch_spec(game: dict):
     return executable, args, work_dir
 
 
+def portable_direct_executable(game: dict, state: dict) -> Path | None:
+    """Use saved or verified portable EXEs, never shortcuts or guessed EXEs."""
+    if game.get("mode") != "direct_hdd":
+        return None
+    folder = Path(game["play_dir"]).resolve()
+    folder.relative_to(HDD_GAMES.resolve())
+    saved = state.get(game["id"], {}).get("executable")
+    if saved:
+        relative = Path(saved)
+        if relative.is_absolute() or ".." in relative.parts or relative.suffix.casefold() != ".exe":
+            return None
+        candidate = (folder / relative).resolve()
+        try:
+            candidate.relative_to(folder)
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() else None
+    relative = ("Lucas Simpsons Hit & Run Mod Launcher.exe" if game.get("category") == "PC Mod"
+                else PORTABLE_GAME_EXES.get(game.get("category"), {}).get(game.get("title")))
+    if not relative:
+        return None
+    candidate = (folder / relative).resolve()
+    candidate.relative_to(folder)
+    return candidate if candidate.is_file() and candidate.suffix.casefold() == ".exe" else None
+
+
 def gog_executable_candidates(folder: Path) -> list[Path]:
     """Use patterns learned from seven verified GOG games, not file size alone."""
     blocked = ("setup", "install", "unins", "crash", "report", "config", "settings",
@@ -764,7 +790,7 @@ def gog_game_executable(game: dict, state: dict) -> str:
     verified = PORTABLE_GAME_EXES["GOG"].get(game["title"])
     if verified:
         return verified if (folder / verified).is_file() else ""
-    return detect_gog_executable(folder)
+    return ""  # New games require manual selection.
 
 
 def guess_main_exe(game_dir: Path) -> str:
@@ -6650,7 +6676,6 @@ class PortableStorefrontHub(ctk.CTk):
                 "mode": "direct_hdd",
                 "play_dir": str(simpsons_dir),
                 "folder_path": str(simpsons_dir),
-                "custom_exe": "The Simpsons Hit and Run.lnk",
                 "size_gb": get_folder_size_gb(simpsons_dir),
             })
 
@@ -6839,8 +6864,8 @@ class PortableStorefrontHub(ctk.CTk):
     def is_ready_to_play(self, game: dict) -> bool:
         if game.get("mode") == "install_host":
             return False
-        if game.get("category") == "GOG" and game.get("mode") == "direct_hdd":
-            return bool(gog_game_executable(game, self.app_state))
+        if game.get("mode") == "direct_hdd":
+            return bool(portable_direct_executable(game, self.app_state))
         if game["mode"] in {"direct_hdd", "emu_hdd"}:
             return True
         install_dir = Path(game["play_dir"])
@@ -7039,10 +7064,10 @@ class PortableStorefrontHub(ctk.CTk):
                     fill="#ffffff", font=("Segoe UI", 9, "bold")
                 )
                 self.hitboxes.append((px, by, px + poster_w, by + bh, "run_installer", item))
-            elif mode == "direct_hdd" and item.get("category") == "GOG" and not ready:
+            elif mode == "direct_hdd" and not ready:
                 self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill="#2563eb", outline="")
                 self.canvas.create_text(px + poster_w // 2, by + bh // 2, text="Select Game EXE", fill="#ffffff", font=("Segoe UI", 9, "bold"))
-                self.hitboxes.append((px, by, px + poster_w, by + bh, "select_gog_exe", item))
+                self.hitboxes.append((px, by, px + poster_w, by + bh, "select_game_exe", item))
             elif mode in {"emu_hdd", "direct_hdd"}:
                 btn_color = "#16a34a"
                 self.canvas.create_rectangle(px, by, px + poster_w, by + bh, fill=btn_color, outline="")
@@ -7252,8 +7277,8 @@ class PortableStorefrontHub(ctk.CTk):
                     self.uninstall_gog(item)
                 elif action == "run_installer":
                     self.start_install_gog(item)
-                elif action == "select_gog_exe":
-                    self.select_gog_executable(item)
+                elif action == "select_game_exe":
+                    self.select_launch_file(item)
                 elif action == "browse_group":
                     self.open_music_group(item)
                 elif action == "song":
@@ -7450,69 +7475,20 @@ class PortableStorefrontHub(ctk.CTk):
         title = game["title"]
         play_dir = Path(game["play_dir"])
         try:
-            if game.get("category") == "GOG" and game.get("mode") == "direct_hdd":
-                relative = gog_game_executable(game, self.app_state)
-                if not relative:
-                    self.after(0, lambda: self.select_gog_executable(game))
-                    return
-                exe_path = (play_dir / relative).resolve()
-                exe_path.relative_to(play_dir.resolve())
-                if not exe_path.is_file():
-                    raise FileNotFoundError(str(exe_path))
-                launch_args, work_dir = [], exe_path.parent
-                spec = None
-            elif game.get("category") == "PC Mod":
-                # Older versions saved the Simpsons shortcut as the launch file.
-                # Migrate only that legacy shortcut; retain genuine manual EXE choices.
-                saved = self.app_state.get(game["id"], {}).get("executable", "")
-                if Path(saved).name.casefold() == "the simpsons hit and run.lnk":
-                    previous = dict(self.app_state.get(game["id"], {}))
-                    previous.pop("executable", None)
-                    if previous:
-                        self.app_state[game["id"]] = previous
-                    else:
-                        self.app_state.pop(game["id"], None)
-                    self.save_app_state()
-                direct = portable_launch_override(game, self.app_state, "executable", {".exe"}) or play_dir / "Lucas Simpsons Hit & Run Mod Launcher.exe"
-                if not direct.is_file():
-                    raise FileNotFoundError(f"Lucas Mod Launcher missing: {direct}")
-                spec = (direct, ["-launch"], play_dir)
-            else:
-                manual = portable_launch_override(game, self.app_state, "executable", {".exe"})
-                if manual:
-                    args = ["PCStore=NoStore"] if game.get("category") == "Amazon" and game.get("title") == "Caravan SandWitch" else []
-                    spec = (manual, args, play_dir if args else manual.parent)
-                else:
-                    spec = portable_game_launch_spec(game)
-            if spec is not None:
-                exe_path, launch_args, work_dir = spec
-            elif not (game.get("category") == "GOG" and game.get("mode") == "direct_hdd"):
-                saved_exe = self.app_state.get(game["id"], {}).get("executable")
-                exe_rel = game.get("custom_exe") or saved_exe or guess_main_exe(play_dir)
-                if not exe_rel:
-                    raise FileNotFoundError(f"No executable found inside: {play_dir}")
-                exe_path = play_dir / exe_rel
-                if not exe_path.is_file():
-                    exe_rel = guess_main_exe(play_dir)
-                    if not exe_rel:
-                        raise FileNotFoundError(f"No executable found inside: {play_dir}")
-                    exe_path = play_dir / exe_rel
-                # Never accept a persisted absolute path outside the selected game folder.
-                exe_path.resolve().relative_to(play_dir.resolve())
-                self.app_state[game["id"]] = {"executable": exe_rel}
-                self.save_app_state()
-                launch_args, work_dir = [], exe_path.parent
+            if game.get("mode") != "direct_hdd":
+                raise ValueError("Unsupported direct game launch mode.")
+            exe_path = portable_direct_executable(game, self.app_state)
+            if exe_path is None:
+                self.after(0, lambda: self.select_launch_file(game))
+                return
+            launch_args = (["PCStore=NoStore"] if game.get("category") == "Amazon"
+                           and game.get("title") == "Caravan SandWitch" else
+                           ["-launch"] if game.get("category") == "PC Mod" else [])
+            work_dir = play_dir if launch_args else exe_path.parent
 
             restored = self.restore_saves_to_host(title)
             self.set_status(f"{'Restored HDD save & launching' if restored else 'Launching'} '{title}'...")
-            if exe_path.suffix.lower() == ".lnk":
-                target_exe, args, shortcut_dir = resolve_portable_lnk(exe_path, HDD_ROOT)
-                if not target_exe or not Path(target_exe).is_file():
-                    raise FileNotFoundError(f"Shortcut target missing: {exe_path}")
-                Path(target_exe).resolve().relative_to(HDD_GAMES.resolve())
-                proc = subprocess.Popen([str(target_exe)] + __import__("shlex").split(args, posix=False), cwd=shortcut_dir)
-            else:
-                proc = subprocess.Popen([str(exe_path)] + launch_args, cwd=str(work_dir))
+            proc = subprocess.Popen([str(exe_path)] + launch_args, cwd=str(work_dir))
         except (OSError, ValueError) as exc:
             self.set_status(f"Could not launch '{title}': {exc}")
             self.after(0, lambda error=str(exc): messagebox.showerror("Game Launch Failed", error))
