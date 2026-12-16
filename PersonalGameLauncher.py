@@ -784,36 +784,61 @@ def guess_main_exe(game_dir: Path) -> str:
 
 
 def resolve_portable_lnk(lnk_path: Path, current_hdd_root: Path) -> tuple[str, str, str]:
+    """Resolve an HDD shortcut without rewriting unrelated drive paths or arguments."""
+    # Escape single quotes in the PowerShell literal (including apostrophes
+    # in directory names); do not interpolate executable code from a path.
+    quoted_path = str(lnk_path).replace("'", "''")
     ps_script = (
-        f"$sh = New-Object -ComObject WScript.Shell; "
-        f"$sc = $sh.CreateShortcut('{str(lnk_path)}'); "
-        f"[PSCustomObject]@{{ Target = $sc.TargetPath; Args = $sc.Arguments; WorkDir = $sc.WorkingDirectory }} | ConvertTo-Json -Compress"
+        "$sh = New-Object -ComObject WScript.Shell; "
+        f"$sc = $sh.CreateShortcut('{quoted_path}'); "
+        "[PSCustomObject]@{ Target = $sc.TargetPath; Args = $sc.Arguments; "
+        "WorkDir = $sc.WorkingDirectory } | ConvertTo-Json -Compress"
     )
     res = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps_script],
-        capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW,
+        check=True,
     )
     info = json.loads(res.stdout.strip())
-    new_drive = str(current_hdd_root).rstrip("\\/")
+    if not isinstance(info, dict):
+        raise ValueError("Shortcut metadata is invalid")
 
-    def remap_drive(raw_path: str) -> str:
+    # Portable shortcuts may refer to an old drive letter, but only paths
+    # rooted under the known Games directory may be remapped to this HDD.
+    # Never redirect arbitrary C:\\ or other host paths to the portable disk.
+    import ntpath
+
+    root = str(current_hdd_root).rstrip("\\/")
+    games_root = Path(root) / "Games"
+
+    def resolve_game_path(raw_path: str) -> str:
+        raw_path = str(raw_path or "").strip().strip('"')
         if not raw_path:
             return ""
-        p = Path(raw_path)
-        if p.drive:
-            return new_drive + raw_path[len(p.drive):]
-        return raw_path
+        normalized = raw_path.replace("/", "\\")
+        drive, tail = ntpath.splitdrive(normalized)
+        if not drive or not re.match(r"^[A-Za-z]:$", drive):
+            raise ValueError("Shortcut must use an absolute drive-letter path")
+        parts = [part for part in tail.split("\\") if part]
+        if not parts or parts[0].casefold() != "games":
+            raise ValueError("Shortcut points outside the portable Games directory")
+        if any(part in (".", "..") for part in parts):
+            raise ValueError("Shortcut contains an unsafe path segment")
+        candidate = games_root.joinpath(*parts[1:])
+        try:
+            candidate.resolve().relative_to(games_root.resolve())
+        except ValueError as exc:
+            raise ValueError("Shortcut escapes the portable Games directory") from exc
+        return str(candidate)
 
-    target_exe = remap_drive(info.get("Target", ""))
-    work_dir = remap_drive(info.get("WorkDir", "")) or (str(Path(target_exe).parent) if target_exe else "")
-    args = info.get("Args", "").strip()
-
-    for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
-        if f"{letter}:\\" in args and f"{letter}:" != new_drive.upper():
-            args = args.replace(f"{letter}:\\", f"{new_drive}\\")
-        if f"{letter.lower()}:\\" in args and f"{letter}:" != new_drive.upper():
-            args = args.replace(f"{letter.lower()}:\\", f"{new_drive}\\")
-
+    target_exe = resolve_game_path(info.get("Target", ""))
+    if not target_exe:
+        raise ValueError("Shortcut has no target")
+    raw_work_dir = info.get("WorkDir", "")
+    work_dir = resolve_game_path(raw_work_dir) if raw_work_dir else str(Path(target_exe).parent)
+    # Arguments are application data, not drive mappings. Rewriting them
+    # could corrupt flags, URLs, or host-PC file paths.
+    args = str(info.get("Args") or "").strip()
     return target_exe, args, work_dir
 
 
