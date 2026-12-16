@@ -7475,15 +7475,53 @@ class PortableStorefrontHub(ctk.CTk):
         install_dir = Path(game["play_dir"])
         if not messagebox.askyesno(
             "Confirm Uninstall",
-            f"Remove '{game['title']}' from Host PC ({install_dir})?\n(Saves & offline installer stay on {HDD_ROOT})"
+            f"Run the registered uninstaller for '{game['title']}' at {install_dir}?\n"
+            f"GameVault will not delete remaining files automatically.\n"
+            f"(Saves & offline installer stay on {HDD_ROOT})"
         ):
             return
-        self.backup_saves_to_hdd(game["title"])
+
+        # A failed or missing uninstaller must never trigger recursive deletion.
         uninstaller = install_dir / "unins000.exe"
-        if uninstaller.exists():
-            subprocess.run([str(uninstaller), "/VERYSILENT", "/NORESTART"], check=False)
+        if not uninstaller.is_file():
+            messagebox.showerror(
+                "Uninstaller Not Found",
+                f"No GOG uninstaller found at:\n{uninstaller}\n\n"
+                "No files were removed and the game entry was retained."
+            )
+            self.set_status(f"Uninstall cancelled for '{game['title']}': uninstaller missing")
+            return
+
+        try:
+            # Save synchronization is currently disabled; do not claim a backup.
+            self.backup_saves_to_hdd(game["title"])
+            result = subprocess.run(
+                [str(uninstaller), "/VERYSILENT", "/NORESTART"],
+                check=False,
+            )
+        except OSError as exc:
+            messagebox.showerror("Uninstall Failed", str(exc))
+            self.set_status(f"Uninstall failed for '{game['title']}'")
+            return
+
+        if result.returncode != 0:
+            messagebox.showerror(
+                "Uninstall Failed",
+                f"The uninstaller exited with code {result.returncode}.\n"
+                "GameVault did not delete any remaining files or clear the game entry."
+            )
+            self.set_status(f"Uninstall failed for '{game['title']}' (exit {result.returncode})")
+            return
+
         if install_dir.exists():
-            shutil.rmtree(install_dir, ignore_errors=True)
+            messagebox.showwarning(
+                "Uninstaller Finished",
+                f"The uninstaller completed, but the folder still exists:\n{install_dir}\n\n"
+                "GameVault left its contents untouched. Check the folder manually."
+            )
+            self.set_status(f"Uninstaller finished for '{game['title']}'; folder remains")
+            return
+
         self.app_state.pop(game["id"], None)
         self.save_app_state()
         self.set_status(f"Uninstalled '{game['title']}'")
