@@ -6781,6 +6781,8 @@ class PortableStorefrontHub(ctk.CTk):
         }
 
     def is_ready_to_play(self, game: dict) -> bool:
+        if game.get("mode") == "install_host":
+            return False
         if game.get("category") == "GOG" and game.get("mode") == "direct_hdd":
             return bool(gog_game_executable(game, self.app_state))
         if game["mode"] in {"direct_hdd", "emu_hdd"}:
@@ -7202,6 +7204,8 @@ class PortableStorefrontHub(ctk.CTk):
                     pass
                 elif item["kind"] == "media":
                     self.play_in_vlc(item)
+                elif item.get("mode") == "install_host":
+                    self.start_install_gog(item)
                 elif self.is_ready_to_play(item):
                     self.play_game(item)
                 else:
@@ -7362,6 +7366,9 @@ class PortableStorefrontHub(ctk.CTk):
             self.set_status(f"Could not open installer for '{game['title']}': {exc}")
 
     def play_game(self, game: dict):
+        if game.get("mode") == "install_host":
+            self.start_install_gog(game)
+            return
         if game["mode"] == "emu_hdd":
             rom_path = portable_launch_override(game, self.app_state, "launch_file", {".iso", ".xex"} if game["system"] == "Xbox 360" else set(ROM_EXTENSIONS)) or Path(game["rom_path"])
             if game["system"] == "Xbox 360":
