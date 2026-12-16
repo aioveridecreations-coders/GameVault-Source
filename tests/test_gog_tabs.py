@@ -66,9 +66,9 @@ class GOGTabsTests(unittest.TestCase):
 
     def test_gog_launch_prioritizes_selected_exe(self):
         source = method_source("_launch_and_watch_worker")
-        self.assertIn("gog_game_executable(game, self.app_state)", source)
-        self.assertIn("exe_path.relative_to(play_dir.resolve())", source)
-        self.assertIn("self.select_gog_executable(game)", source)
+        self.assertIn("portable_direct_executable(game, self.app_state)", source)
+        self.assertIn("if exe_path is None:", source)
+        self.assertIn("self.select_launch_file(game)", source)
 
     def test_installer_and_portable_entries_have_separate_ids(self):
         source = method_source("build_full_catalog")
