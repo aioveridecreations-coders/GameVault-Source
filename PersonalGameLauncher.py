@@ -719,6 +719,9 @@ def portable_direct_executable(game: dict, state: dict) -> Path | None:
     folder = Path(game["play_dir"]).resolve()
     folder.relative_to(HDD_GAMES.resolve())
     saved = state.get(game["id"], {}).get("executable")
+    # Ignore the legacy Simpsons shortcut and use its verified direct EXE.
+    if game.get("category") == "PC Mod" and saved and Path(saved).suffix.casefold() == ".lnk":
+        saved = None
     if saved:
         relative = Path(saved)
         if relative.is_absolute() or ".." in relative.parts or relative.suffix.casefold() != ".exe":
