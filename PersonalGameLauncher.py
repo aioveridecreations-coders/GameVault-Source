@@ -796,7 +796,7 @@ def resolve_portable_lnk(lnk_path: Path, current_hdd_root: Path) -> tuple[str, s
     )
     res = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-        capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW,
+        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         check=True,
     )
     info = json.loads(res.stdout.strip())
