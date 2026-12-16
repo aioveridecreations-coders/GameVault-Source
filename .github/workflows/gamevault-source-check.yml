@@ -8,6 +8,7 @@ on:
     branches:
       - artwork-review-fix-20261208
       - fix-provider-build-records-20261208
+      - development-post-audit-20261216
   workflow_dispatch:
 
 jobs:
