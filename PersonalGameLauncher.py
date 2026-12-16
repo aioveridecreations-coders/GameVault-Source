@@ -7292,8 +7292,15 @@ class PortableStorefrontHub(ctk.CTk):
                     self.start_install_gog(item)
                 elif self.is_ready_to_play(item):
                     self.play_game(item)
+                elif item.get("mode") == "direct_hdd":
+                    self.schedule_redraw()
+                    messagebox.showerror(
+                        "Game File Missing",
+                        f"Game executable missing for '{item['title']}'.\n"
+                        "Use Select Game EXE to choose an existing executable inside the game folder.",
+                    )
                 else:
-                    self.start_install_gog(item)
+                    self.set_status(f"No available launch file for '{item['title']}'.")
                 break
 
     def _on_canvas_double_click(self, event):
