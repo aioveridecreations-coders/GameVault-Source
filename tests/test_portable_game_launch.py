@@ -36,5 +36,33 @@ class PortableLaunchTests(unittest.TestCase):
         self.assertIn("PCStore=NoStore", worker)
 
 
+    def test_library_scan_button_refreshes_catalog_without_restart(self):
+        hub = NODES["PortableStorefrontHub"]
+        methods = {node.name: node for node in hub.body if isinstance(node, ast.FunctionDef)}
+        scan = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), methods["rescan_all"])
+        ui = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), methods["build_ui"])
+        self.assertIn("command=self.rescan_all", ui)
+        self.assertIn("self.catalog = self.build_full_catalog()", scan)
+        self.assertIn("self.apply_filter_and_draw()", scan)
+
+    def test_portable_catalog_scans_gog_and_amazon_folders_each_refresh(self):
+        hub = NODES["PortableStorefrontHub"]
+        method = next(node for node in hub.body if isinstance(node, ast.FunctionDef) and node.name == "build_full_catalog")
+        source = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), method)
+        self.assertIn('HDD_GAMES / "GOG"', source)
+        self.assertIn('HDD_GAMES / "Amazon Games" / "Library"', source)
+        self.assertIn("sorted(gog_portable_dir.iterdir())", source)
+        self.assertIn("sorted(amz_dir.iterdir())", source)
+        self.assertIn('"mode": "direct_hdd"', source)
+
+    def test_library_refresh_preserves_manual_executable_state(self):
+        hub = NODES["PortableStorefrontHub"]
+        method = next(node for node in hub.body if isinstance(node, ast.FunctionDef) and node.name == "rescan_all")
+        source = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), method)
+        self.assertNotIn("self.app_state.clear(", source)
+        self.assertNotIn("self.app_state = {}", source)
+        self.assertNotIn("self.app_state.pop(", source)
+        self.assertIn("newly_detected", source)
+
 if __name__ == "__main__":
     unittest.main()
