@@ -4661,16 +4661,47 @@ class PortableStorefrontHub(ctk.CTk):
         self.rescan_all()
 
     def load_app_state(self) -> dict:
-        if STATE_FILE.exists():
+        backup_file = STATE_FILE.with_name(STATE_FILE.name + ".bak")
+        for candidate in (STATE_FILE, backup_file):
             try:
-                return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                return {}
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, ValueError, UnicodeError):
+                continue
         return {}
 
     def save_app_state(self):
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_text(json.dumps(self.app_state, indent=2), encoding="utf-8")
+        backup_file = STATE_FILE.with_name(STATE_FILE.name + ".bak")
+        temp_path = None
+        try:
+            # Only back up valid prior state; never overwrite a good backup
+            # with a truncated or malformed primary file.
+            if STATE_FILE.is_file():
+                try:
+                    previous = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                    if isinstance(previous, dict):
+                        shutil.copy2(STATE_FILE, backup_file)
+                except (OSError, ValueError, UnicodeError):
+                    pass
+
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=STATE_FILE.parent,
+                prefix=STATE_FILE.name + ".", suffix=".tmp", delete=False
+            ) as handle:
+                temp_path = Path(handle.name)
+                json.dump(self.app_state, handle, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            os.replace(temp_path, STATE_FILE)
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def build_ui(self):
         sidebar = ctk.CTkFrame(self, width=230, corner_radius=0, fg_color="#18181c")
