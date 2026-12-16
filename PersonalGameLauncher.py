@@ -17,6 +17,7 @@ import urllib.request
 import shutil
 import subprocess
 import threading
+import queue
 import tkinter as tk
 from tkinter import filedialog
 import customtkinter as ctk
@@ -4710,9 +4711,27 @@ class PortableStorefrontHub(ctk.CTk):
         self._artwork_stop_event = threading.Event()
         self.artwork_fetch_cancellable = False
         self.scan_active = False
+        self._ui_dispatch_queue = queue.SimpleQueue()
 
         self.build_ui()
+        self.after(50, self._drain_ui_dispatch_queue)
         self.rescan_all()
+
+    def _dispatch_ui(self, callback):
+        """Workers enqueue Tk operations; the main loop executes them."""
+        self._ui_dispatch_queue.put(callback)
+
+    def _drain_ui_dispatch_queue(self):
+        for _ in range(100):
+            try:
+                callback = self._ui_dispatch_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception as exc:
+                print(f"GameVault UI dispatch failed: {exc}", file=sys.stderr)
+        self.after(50, self._drain_ui_dispatch_queue)
 
     def load_app_state(self) -> dict:
         backup_file = STATE_FILE.with_name(STATE_FILE.name + ".bak")
@@ -7489,7 +7508,7 @@ class PortableStorefrontHub(ctk.CTk):
                 raise ValueError("Unsupported direct game launch mode.")
             exe_path = portable_direct_executable(game, self.app_state)
             if exe_path is None:
-                self.after(0, lambda: self.select_launch_file(game))
+                self._dispatch_ui(lambda: self.select_launch_file(game))
                 return
             launch_args = (["PCStore=NoStore"] if game.get("category") == "Amazon"
                            and game.get("title") == "Caravan SandWitch" else
@@ -7501,7 +7520,7 @@ class PortableStorefrontHub(ctk.CTk):
             proc = subprocess.Popen([str(exe_path)] + launch_args, cwd=str(work_dir))
         except (OSError, ValueError) as exc:
             self.set_status(f"Could not launch '{title}': {exc}")
-            self.after(0, lambda error=str(exc): messagebox.showerror("Game Launch Failed", error))
+            self._dispatch_ui(lambda error=str(exc): messagebox.showerror("Game Launch Failed", error))
             return
 
         if proc:
@@ -7570,7 +7589,7 @@ class PortableStorefrontHub(ctk.CTk):
         self.schedule_redraw()
 
     def set_status(self, text: str):
-        self.after(0, lambda: self.status_label.configure(text=text))
+        self._dispatch_ui(lambda message=text: self.status_label.configure(text=message))
 
 
 if __name__ == "__main__":
